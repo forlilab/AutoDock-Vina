@@ -21,6 +21,7 @@
 */
 
 #include "ad4cache.h"
+#include "trial_bounds.h"
 
 
 namespace fs = boost::filesystem;
@@ -132,31 +133,31 @@ fl ad4cache::eval_intra(model& m, fl v) const {
 	return e;
 }
 
+constexpr sz no_ad4_map = std::numeric_limits<sz>::max();
+
+static sz ad4_map_type(sz type) {
+	switch (type) {
+		case AD_TYPE_G0: case AD_TYPE_G1: case AD_TYPE_G2: case AD_TYPE_G3:
+			return no_ad4_map;
+		case AD_TYPE_CG0: case AD_TYPE_CG1: case AD_TYPE_CG2: case AD_TYPE_CG3:
+			return AD_TYPE_C;
+		default:
+			return type;
+	}
+}
+
 fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 	fl e = 0;
-	sz nat = num_atom_types(atom_type::AD);
-
 	VINA_FOR(i, m.num_movable_atoms()) {
 		const atom& a = m.atoms[i];
-		sz t = a.get(atom_type::AD);
-
-		switch (t)
-		{
-			case AD_TYPE_G0:
-			case AD_TYPE_G1:
-			case AD_TYPE_G2:
-			case AD_TYPE_G3:
-				m.minus_forces[i].assign(0);
-				continue;
-			case AD_TYPE_CG0:
-			case AD_TYPE_CG1:
-			case AD_TYPE_CG2:
-			case AD_TYPE_CG3:
-				t = AD_TYPE_C;
-				break;
+		const sz t = ad4_map_type(a.get(atom_type::AD));
+		if (t == no_ad4_map) {
+			m.minus_forces[i].assign(0);
+			continue;
 		}
 
-		// HB + vdW
+#if !VINA_STRICT_X86_FP
+		// Keep the original channel order when multiply-adds can contract.
 		vec deriv;
 		const grid& g = m_grids[t];
 		e += g.evaluate(m.coords[i], m_slope, v, deriv);
@@ -173,8 +174,118 @@ fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 		e += gd.evaluate(m.coords[i], m_slope, v, deriv) * std::abs(a.charge);
 		deriv *= std::abs(a.charge);
 		m.minus_forces[i] += deriv;
+#else
+		const grid& g = m_grids[t];
+		const grid& ge = m_grids[AD_TYPE_SIZE];
+		const grid& gd = m_grids[AD_TYPE_SIZE + 1];
+		const vec& coords = m.coords[i];
+		vec derivatives[3];
+		const auto energies = m_shared_lattice[t]
+			? g.evaluate_channels(ge, gd, coords, m_slope, v, derivatives)
+			: std::array<fl, 3>{{g.evaluate(coords, m_slope, v, derivatives[0]),
+			                     ge.evaluate(coords, m_slope, v, derivatives[1]),
+			                     gd.evaluate(coords, m_slope, v, derivatives[2])}};
+
+		e += energies[0];
+		m.minus_forces[i] = derivatives[0];
+		e += energies[1] * a.charge;
+		derivatives[1] *= a.charge;
+		m.minus_forces[i] += derivatives[1];
+		const fl absolute_charge = std::abs(a.charge);
+		e += energies[2] * absolute_charge;
+		derivatives[2] *= absolute_charge;
+		m.minus_forces[i] += derivatives[2];
+#endif
 	}
 	return e;
+}
+
+fl ad4cache::eval_search_energy(const model& m, fl v) const {
+	const grid& ge = m_grids[AD_TYPE_SIZE];
+	const grid& gd = m_grids[AD_TYPE_SIZE + 1];
+	fl e = 0;
+	VINA_FOR(i, m.num_movable_atoms()) {
+		const atom& a = m.atoms[i];
+		const sz t = ad4_map_type(a.get(atom_type::AD));
+		if (t == no_ad4_map) continue;
+
+		const vec& coords = m.coords[i];
+		const grid& g = m_grids[t];
+		const auto energies = m_shared_lattice[t]
+			? g.evaluate_channel_energies(ge, gd, coords, m_slope, v)
+			: std::array<fl, 3>{{g.evaluate(coords, m_slope, v),
+			                     ge.evaluate(coords, m_slope, v),
+			                     gd.evaluate(coords, m_slope, v)}};
+		e += energies[0];
+		e += energies[1] * a.charge;
+		e += energies[2] * std::abs(a.charge);
+	}
+	return e;
+}
+
+pr ad4cache::trial_sample_range(const grid& g) {
+	const fl inf = std::numeric_limits<fl>::infinity();
+	constexpr fl limit = 1e100;
+	VINA_FOR(i, 3) {
+		if (!std::isfinite(g.m_init[i]) || !(g.m_dim_fl_minus_1[i] > 0) ||
+		    !(g.m_factor[i] > 0 && g.m_factor[i] <= limit) ||
+		    !(g.m_factor_inv[i] > 0 && g.m_factor_inv[i] <= limit))
+			return pr(-inf, inf);
+	}
+	fl minimum = 0;
+	fl maximum = 0;
+	VINA_FOR(z, g.m_data.dim2()) {
+		VINA_FOR(y, g.m_data.dim1()) {
+			VINA_FOR(x, g.m_data.dim0()) {
+				const fl sample = g.m_data(x, y, z);
+				if (!(std::abs(sample) <= limit)) return pr(-inf, inf);
+				minimum = (std::min)(minimum, sample);
+				maximum = (std::max)(maximum, sample);
+			}
+		}
+	}
+	// The trilinear weights sum to one. Bound rounding in the complements,
+	// products and sums with slack for underflow. Curl moves positive values toward zero.
+	const fl margin = 64 * epsilon_fl * (std::max)({fl(1), -minimum, maximum});
+	return pr(minimum - margin, maximum + margin);
+}
+
+std::vector<ad4cache::trial_atom> ad4cache::prepare_trial_bounds(const model& m) const {
+	if (m_trial_ranges.empty() || !(m_slope >= 0 && m_slope <= 1e10)) return {};
+	const pr e = m_trial_ranges[AD_TYPE_SIZE];
+	const pr d = m_trial_ranges[AD_TYPE_SIZE + 1];
+	if (!std::isfinite(e.first) || !std::isfinite(d.first)) return {};
+
+	std::vector<trial_atom> atoms;
+	atoms.reserve(m.num_movable_atoms());
+	VINA_FOR(i, m.num_movable_atoms()) {
+		const atom& a = m.atoms[i];
+		const sz t = ad4_map_type(a.get(atom_type::AD));
+		if (t == no_ad4_map) continue;
+
+		const fl abs_charge = std::abs(a.charge);
+		if (t >= AD_TYPE_SIZE || !(abs_charge <= 1e10) ||
+		    !std::isfinite(m_trial_ranges[t].first) ||
+		    !m_shared_lattice[t])
+			return {};
+		// A negative charge reverses the order of the electrostatic endpoints.
+		atoms.push_back({i, a.charge, abs_charge, m_trial_ranges[t].first,
+		                 a.charge < 0 ? e.second : e.first, d.first});
+	}
+	return atoms;
+}
+
+fl ad4cache::trial_energy_lower_bound(const model& m, const std::vector<trial_atom>& atoms) const {
+	const grid& lattice = m_grids[AD_TYPE_SIZE];
+	fl lower = 0;
+	for (const auto& a : atoms) {
+		// Match the penalty and the three additions in eval_deriv, using the
+		// same penalty in each channel before weighting by charge.
+		const fl penalty = lattice.trial_penalty(m.coords[a.index], m_slope);
+		if (!(penalty <= 1e100)) return -std::numeric_limits<fl>::infinity();
+		lower = a.accumulate(lower, penalty);
+	}
+	return lower;
 }
 
 bool ad4cache::is_in_grid(const model& m, fl margin) const {
@@ -297,6 +408,8 @@ void read_ad4_map(path& filename, std::vector<grid_dims>& gds, grid& g) {
 }
 
 void ad4cache::read(const std::string& map_prefix) {
+	m_shared_lattice.reset();
+	m_trial_ranges.clear();
 
 	std::string type, filename;
 	std::vector<grid_dims> gds; // to check all maps have same dims (TODO)
@@ -341,6 +454,18 @@ void ad4cache::read(const std::string& map_prefix) {
 	filename = map_prefix + ".d.map";
 	path pd(filename);
 	read_ad4_map(pd, gds, m_grids[AD_TYPE_SIZE + 1]);
+
+	const grid& ge = m_grids[AD_TYPE_SIZE];
+	const grid& gd = m_grids[AD_TYPE_SIZE + 1];
+	if (ge.has_same_lattice(gd)) {
+		VINA_FOR(t, AD_TYPE_SIZE)
+			m_shared_lattice[t] = m_grids[t].initialized() && m_grids[t].has_same_lattice(ge);
+	}
+
+	if (trial_bounds_supported()) {
+		m_trial_ranges.reserve(m_grids.size());
+		for (const grid& g : m_grids) m_trial_ranges.push_back(trial_sample_range(g));
+	}
 
 	// Store in Ad4cache object
 	m_gd = gds[0];

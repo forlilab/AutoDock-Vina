@@ -58,7 +58,17 @@ public:
     void read(const std::string& str);
     void write(const std::string& out_prefix, const szv& atom_types, const std::string& gpf_filename="NULL",
                const std::string& fld_filename="NULL", const std::string& receptor_filename="NULL");
-	void populate(const model& m, const precalculate& p, const szv& atom_types_needed);
+	void populate(const model& m, const precalculate& p, const szv& atom_types_needed, sz cpu = 1);
+	class trial_bounds {
+		friend struct cache;
+		struct entry {
+			const grid* map;
+			sz atom;
+		};
+		std::vector<entry> maps;
+	};
+	trial_bounds prepare_trial_bounds(const model& m) const;
+	fl trial_energy_lower_bound(const model& m, const trial_bounds& bounds) const;
 private:
 	grid_dims m_gd;
 	fl m_slope; // does not get (de-)serialized
