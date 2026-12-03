@@ -20,6 +20,8 @@
 
 */
 
+#include <future>
+
 #include "cache.h"
 #include "model.h"
 #include "precalculate.h"
@@ -432,7 +434,7 @@ void cache::write(const std::string& out_prefix, const szv& atom_types, const st
 	} // map atom type
 } // cache::write
 
-void cache::populate(const model &m, const precalculate &p, const szv &atom_types_needed) {
+void cache::populate(const model &m, const precalculate &p, const szv &atom_types_needed, sz cpu) {
 	szv needed;
 	bool got_C_H_already = false;
 	bool got_C_P_already = false;
@@ -470,7 +472,6 @@ void cache::populate(const model &m, const precalculate &p, const szv &atom_type
 	}
 	if(needed.empty())
 		return;
-	flv affinities(needed.size());
 
 	sz nat = num_atom_types(atom_type::XS);
 
@@ -487,30 +488,52 @@ void cache::populate(const model &m, const precalculate &p, const szv &atom_type
 		VINA_FOR_IN(j, needed)
 			tables[t * needed.size() + j] = &p.element(p.index_permissive(t, needed[j]));
 
-	VINA_FOR(x, g.m_data.dim0()) {
-		VINA_FOR(y, g.m_data.dim1()) {
-			VINA_FOR(z, g.m_data.dim2()) {
-				std::fill(affinities.begin(), affinities.end(), 0);
-				vec probe_coords; probe_coords = g.index_to_argument(x, y, z);
-				const szv& possibilities = ig.possibilities(probe_coords);
-				VINA_FOR_IN(possibilities_i, possibilities) {
-					const sz i = possibilities[possibilities_i];
-					const atom& a = m.grid_atoms[i];
-					const sz t1 = a.get(atom_type::XS);
-					if(t1 >= nat) continue;
-					const fl r2 = vec_distance_sqr(a.coords, probe_coords);
-					if(r2 <= cutoff_sqr) {
-						const precalculate_element* const* row = tables.data() + t1 * needed.size();
-						VINA_FOR_IN(j, needed)
-							affinities[j] += row[j]->eval_fast(r2);
+	const sz layers = g.m_data.dim2();
+	const auto fill_layers = [&](sz first, sz stride) {
+		flv affinities(needed.size());
+		VINA_FOR(x, g.m_data.dim0()) {
+			VINA_FOR(y, g.m_data.dim1()) {
+				for (sz z = first; z < layers; z += stride) {
+					std::fill(affinities.begin(), affinities.end(), 0);
+					vec probe_coords = g.index_to_argument(x, y, z);
+					const szv& possibilities = ig.possibilities(probe_coords);
+					VINA_FOR_IN(possibilities_i, possibilities) {
+						const sz i = possibilities[possibilities_i];
+						const atom& a = m.grid_atoms[i];
+						const sz t1 = a.get(atom_type::XS);
+						if(t1 >= nat) continue;
+						const fl r2 = vec_distance_sqr(a.coords, probe_coords);
+						if(r2 <= cutoff_sqr) {
+							const precalculate_element* const* row = tables.data() + t1 * needed.size();
+							VINA_FOR_IN(j, needed)
+								affinities[j] += row[j]->eval_fast(r2);
+						}
 					}
-				}
-				VINA_FOR_IN(j, needed) {
-					sz t = needed[j];
-					assert(t < nat);
-					m_grids[t].m_data(x, y, z) = affinities[j];
+					VINA_FOR_IN(j, needed) {
+						sz t = needed[j];
+						assert(t < nat);
+						m_grids[t].m_data(x, y, z) = affinities[j];
+					}
 				}
 			}
 		}
+	};
+
+	// Keep small grids synchronous. Each worker owns distinct z layers and scratch space.
+	const sz points_per_worker = 16 * 1024;
+	const sz grid_points = g.m_data.dim0() * g.m_data.dim1() * layers;
+	const sz workers = (std::min)({cpu, layers, (std::max)(sz(1), grid_points / points_per_worker)});
+	if (workers <= 1) {
+		fill_layers(0, 1);
+		return;
 	}
+
+	// A layer can run on the caller if the runtime cannot start another thread.
+	std::vector<std::future<void>> background;
+	background.reserve(workers - 1);
+	for (sz worker = 1; worker < workers; ++worker)
+		background.push_back(std::async(std::launch::async | std::launch::deferred, fill_layers, worker, workers));
+	fill_layers(0, workers);
+	for (auto& worker : background)
+		worker.get();
 }

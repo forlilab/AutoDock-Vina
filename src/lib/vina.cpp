@@ -373,7 +373,7 @@ void Vina::compute_vina_maps(double center_x, double center_y, double center_z, 
 
 	// Compute the Vina grids
 	cache grid(gd, slope);
-	grid.populate(m_model, m_precalculated_sf, atom_types);
+	grid.populate(m_model, m_precalculated_sf, atom_types, m_cpu);
 
 	done(m_verbosity, 0);
 
