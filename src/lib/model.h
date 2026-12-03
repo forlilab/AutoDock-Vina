@@ -150,7 +150,8 @@ public:
 	fl evali     (const precalculate_byatom& p,                  const vec& v           ) const;
 	fl eval_inter(const precalculate_byatom& p,                  const vec& v           ) const;
 	fl eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g);
-	fl eval_grid_energy(const precalculate_byatom& p, const cache& maps, const vec& v);
+	fl eval_smooth_energy(const precalculate_byatom& p, fl grid_energy, const vec& v);
+	fl ligand_energy_lower_bound(const precalculate_byatom& p) const;
 	fl eval_intramolecular(const precalculate_byatom& p, const igrid& ig, const vec& v);
 
 	fl rmsd_lower_bound(const model& m) const; // uses coords
@@ -172,7 +173,7 @@ public:
 
 private:
 	template<bool WithForces>
-	fl eval_smooth(const precalculate_byatom& p, const igrid& ig, const vec& v);
+	fl add_smooth_pair_energies(const precalculate_byatom& p, fl e, const vec& v);
 
 	friend struct cache;
 	friend struct non_cache;

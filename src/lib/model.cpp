@@ -23,7 +23,6 @@
 #include <random>
 
 #include "model.h"
-#include "cache.h"
 #include "file.h"
 #include "curl.h"
 #include "precalculate.h"
@@ -847,10 +846,7 @@ fl model::evali(const precalculate_byatom& p, const vec& v) const { // clean up
 }
 
 template<bool WithForces>
-fl model::eval_smooth(const precalculate_byatom& p, const igrid& ig, const vec& v) {
-	// INTER ligand - grid
-	fl e = WithForces ? ig.eval_deriv(*this, v[1]) : ig.eval(*this, v[1]);
-
+fl model::add_smooth_pair_energies(const precalculate_byatom& p, fl e, const vec& v) {
 	// INTRA ligand_i - ligand_i
 	VINA_FOR_IN(i, ligands)
 		e += eval_interacting_pairs_smooth<WithForces>(p, v[0], ligands[i].pairs, coords, minus_forces);
@@ -867,12 +863,23 @@ fl model::eval_smooth(const precalculate_byatom& p, const igrid& ig, const vec& 
 	return e;
 }
 
-fl model::eval_grid_energy(const precalculate_byatom& p, const cache& maps, const vec& v) {
-	return eval_smooth<false>(p, maps, v);
+fl model::eval_smooth_energy(const precalculate_byatom& p, fl grid_energy, const vec& v) {
+	return add_smooth_pair_energies<false>(p, grid_energy, v);
+}
+
+fl model::ligand_energy_lower_bound(const precalculate_byatom& p) const {
+	// The score adds just one pair sum on this path.
+	if (!p.has_energy_lower_bounds() || num_ligands() != 1 || num_flex() != 0 ||
+	    !inter_pairs.empty() || !other_pairs.empty() || !glue_pairs.empty())
+		return -std::numeric_limits<fl>::infinity();
+	fl bound = 0;
+	for (const auto& pair : ligands[0].pairs)
+		bound += p.energy_lower_bound(pair.a, pair.b);
+	return bound;
 }
 
 fl model::eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g) {
-	const fl e = eval_smooth<true>(p, ig, v);
+	const fl e = add_smooth_pair_energies<true>(p, ig.eval_deriv(*this, v[1]), v);
 	ligands.derivative(coords, minus_forces, g.ligands);
 	flex.derivative(coords, minus_forces, g.flex); // inflex forces are ignored
 	return e;

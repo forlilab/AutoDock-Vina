@@ -75,7 +75,7 @@ fl line_search(F& f, sz n, const Conf& x, const Change& g, const fl f0, const Ch
 		x_new = x; x_new.increment(p, alpha);
 		// The first trial is often accepted, and the last is retained even if it fails.
 		const bool allow_energy_only = trial != 0 && trial + 1 < max_trials;
-		f1 = f.evaluate_trial(x_new, g_new, allow_energy_only);
+		f1 = f.evaluate_trial(x_new, g_new, allow_energy_only, f0, c0 * alpha, pg);
 		evalcount++;
 		if(f1 - f0 < c0 * alpha * pg) { // FIXME check - div by norm(p) ? no?
 			f.complete_trial(g_new, allow_energy_only);

@@ -25,6 +25,7 @@
 #include "quasi_newton.h"
 #include "cache.h"
 #include "bfgs.h"
+#include "trial_bounds.h"
 
 
 template<bool DeferGradient>
@@ -33,17 +34,32 @@ struct quasi_newton_aux {
     const precalculate_byatom* p;
     const igrid* ig;
     const vec v;
+    const bool use_bounds;
+    const fl pair_lower_bound;
 
-    quasi_newton_aux(model* m_, const precalculate_byatom* p_, const igrid* ig_, const vec& v_) : m(m_), p(p_), ig(ig_), v(v_) {}
+    quasi_newton_aux(model* m_, const precalculate_byatom* p_, const igrid* ig_, const vec& v_)
+        : m(m_), p(p_), ig(ig_), v(v_),
+          use_bounds(DeferGradient && trial_bounds_supported()),
+          pair_lower_bound(use_bounds && std::isfinite(v[0]) && v[0] >= 0
+                               ? m->ligand_energy_lower_bound(*p)
+                               : -std::numeric_limits<fl>::infinity()) {}
     
     fl operator()(const conf& c, change& g) {
-        return evaluate_trial(c, g, false);
+        m->set(c);
+        return m->eval_deriv(*p, *ig, v, g);
     }
 
-    fl evaluate_trial(const conf& c, change& g, bool allow_energy_only) {
+    fl evaluate_trial(const conf& c, change& g, bool allow_energy_only, fl start, fl armijo_scale, fl pg) {
         m->set(c);
-        if (DeferGradient && allow_energy_only)
-            return m->eval_grid_energy(*p, static_cast<const cache&>(*ig), v);
+        if (DeferGradient && allow_energy_only) {
+            const fl grid_energy = static_cast<const cache&>(*ig).eval(*m, v[1]);
+            if (use_bounds && std::isfinite(pair_lower_bound) && std::isfinite(grid_energy) && std::isfinite(start)) {
+                const fl armijo_rhs = armijo_scale * pg;
+                if (std::isfinite(armijo_rhs) && (grid_energy + pair_lower_bound) - start >= armijo_rhs)
+                    return std::numeric_limits<fl>::infinity();
+            }
+            return m->eval_smooth_energy(*p, grid_energy, v);
+        }
         return m->eval_deriv(*p, *ig, v, g);
     }
 
