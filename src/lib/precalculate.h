@@ -163,6 +163,7 @@ public:
         assert(r2 <= m_cutoff_sqr);
         return m_data(type_pair_index).eval_fast(r2);
     };
+    const precalculate_element& element(sz type_pair_index) const { return m_data(type_pair_index); }
     pr eval_deriv(sz type_pair_index, fl r2) const{
         assert(r2 <= m_cutoff_sqr);
         return m_data(type_pair_index).eval_deriv(r2);

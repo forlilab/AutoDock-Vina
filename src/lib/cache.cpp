@@ -481,6 +481,12 @@ void cache::populate(const model &m, const precalculate &p, const szv &atom_type
 	grid_dims gd_reduced = szv_grid_dims(m_gd);
 	szv_grid ig(m, gd_reduced, cutoff_sqr);
 
+	// Each receptor atom type has a row in requested map order.
+	std::vector<const precalculate_element*> tables(nat * needed.size());
+	VINA_FOR(t, nat)
+		VINA_FOR_IN(j, needed)
+			tables[t * needed.size() + j] = &p.element(p.index_permissive(t, needed[j]));
+
 	VINA_FOR(x, g.m_data.dim0()) {
 		VINA_FOR(y, g.m_data.dim1()) {
 			VINA_FOR(z, g.m_data.dim2()) {
@@ -494,12 +500,9 @@ void cache::populate(const model &m, const precalculate &p, const szv &atom_type
 					if(t1 >= nat) continue;
 					const fl r2 = vec_distance_sqr(a.coords, probe_coords);
 					if(r2 <= cutoff_sqr) {
-						VINA_FOR_IN(j, needed) {
-							const sz t2 = needed[j];
-							assert(t2 < nat);
-							const sz type_pair_index = triangular_matrix_index_permissive(nat, t1, t2);
-							affinities[j] += p.eval_fast(type_pair_index, r2);
-						}
+						const precalculate_element* const* row = tables.data() + t1 * needed.size();
+						VINA_FOR_IN(j, needed)
+							affinities[j] += row[j]->eval_fast(r2);
 					}
 				}
 				VINA_FOR_IN(j, needed) {
