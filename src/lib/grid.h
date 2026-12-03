@@ -64,6 +64,16 @@ private:
 	interpolation_point locate(const vec& location, fl slope) const;
 	fl interpolate(const interpolation_point& point, fl slope, fl v, vec* deriv) const;
 	fl evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const; // sets *deriv if not NULL
+	friend struct cache;
+	fl m_sample_lower_bound = -std::numeric_limits<fl>::infinity();
+	void prepare_sample_lower_bound();
+	fl trial_penalty(const vec& location, fl slope) const {
+		const vec scaled = elementwise_product(location - m_init, m_factor);
+		vec miss;
+		VINA_FOR(i, 3)
+			miss[i] = (std::max)((std::max)(-scaled[i], scaled[i] - m_dim_fl_minus_1[i]), fl(0));
+		return slope * (miss * m_factor_inv);
+	}
 	friend struct ad4cache;
 	bool has_same_lattice(const grid& other) const;
 	// All three grids must have identical lattice geometry.

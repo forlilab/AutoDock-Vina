@@ -55,40 +55,56 @@ std::string convert_XS_to_string(sz t) {
 	}
 }
 
+static sz affinity_map_type(sz type) {
+	switch (type) {
+		case XS_TYPE_G0:
+		case XS_TYPE_G1:
+		case XS_TYPE_G2:
+		case XS_TYPE_G3: return XS_TYPE_SIZE;
+		case XS_TYPE_C_H_CG0:
+		case XS_TYPE_C_H_CG1:
+		case XS_TYPE_C_H_CG2:
+		case XS_TYPE_C_H_CG3: return XS_TYPE_C_H;
+		case XS_TYPE_C_P_CG0:
+		case XS_TYPE_C_P_CG1:
+		case XS_TYPE_C_P_CG2:
+		case XS_TYPE_C_P_CG3: return XS_TYPE_C_P;
+		default: return type;
+	}
+}
+
 fl cache::eval(const model& m, fl v) const { // needs m.coords
 	fl e = 0;
-	sz nat = num_atom_types(atom_type::XS);
-
 	VINA_FOR(i, m.num_movable_atoms()) {
-		const atom& a = m.atoms[i];
-		sz t = a.get(atom_type::XS);
-
-		if (t >= nat) { continue; }
-		switch (t)
-		{
-			case XS_TYPE_G0:
-			case XS_TYPE_G1:
-			case XS_TYPE_G2:
-			case XS_TYPE_G3:
-				continue;
-			case XS_TYPE_C_H_CG0:
-			case XS_TYPE_C_H_CG1:
-			case XS_TYPE_C_H_CG2:
-			case XS_TYPE_C_H_CG3:
-				t = XS_TYPE_C_H;
-				break;
-			case XS_TYPE_C_P_CG0:
-			case XS_TYPE_C_P_CG1:
-			case XS_TYPE_C_P_CG2:
-			case XS_TYPE_C_P_CG3:
-				t = XS_TYPE_C_P;
-				break;
-		}
-
+		const sz t = affinity_map_type(m.atoms[i].get(atom_type::XS));
+		if (t >= XS_TYPE_SIZE) continue;
 		const grid& g = m_grids[t];
 		e += g.evaluate(m.coords[i], m_slope, v);
 	}
 	return e;
+}
+
+cache::trial_bounds cache::prepare_trial_bounds(const model& m) const {
+	trial_bounds result;
+	if (!(m_slope >= 0 && m_slope <= 1e100)) return result;
+	result.maps.reserve(m.num_movable_atoms());
+	VINA_FOR(i, m.num_movable_atoms()) {
+		const sz type = affinity_map_type(m.atoms[i].get(atom_type::XS));
+		if (type >= XS_TYPE_SIZE) continue;
+		const grid& map = m_grids[type];
+		if (!std::isfinite(map.m_sample_lower_bound)) return trial_bounds{};
+		result.maps.push_back({&map, i});
+	}
+	return result;
+}
+
+fl cache::trial_energy_lower_bound(const model& m, const trial_bounds& bounds) const {
+	if (bounds.maps.empty()) return -std::numeric_limits<fl>::infinity();
+	fl lower = 0;
+	// Match the score's addition order, including addition of each penalty.
+	for (const auto& entry : bounds.maps)
+		lower += entry.map->m_sample_lower_bound + entry.map->trial_penalty(m.coords[entry.atom], m_slope);
+	return std::abs(lower) <= 1e200 ? lower : -std::numeric_limits<fl>::infinity();
 }
 
 fl cache::eval_intra(model& m, fl v) const {
@@ -338,6 +354,7 @@ void cache::read(const std::string &map_prefix) {
 		path p(filename);
 		if (fs::exists(p)) {
 			read_vina_map(p, gds, m_grids[t]);
+			m_grids[t].prepare_sample_lower_bound();
 			found_at_least_1_map = true;
 		}
 	} // map loop
@@ -525,15 +542,16 @@ void cache::populate(const model &m, const precalculate &p, const szv &atom_type
 	const sz workers = (std::min)({cpu, layers, (std::max)(sz(1), grid_points / points_per_worker)});
 	if (workers <= 1) {
 		fill_layers(0, 1);
-		return;
+	} else {
+		// A layer can run on the caller if the runtime cannot start another thread.
+		std::vector<std::future<void>> background;
+		background.reserve(workers - 1);
+		for (sz worker = 1; worker < workers; ++worker)
+			background.push_back(std::async(std::launch::async | std::launch::deferred, fill_layers, worker, workers));
+		fill_layers(0, workers);
+		for (auto& worker : background)
+			worker.get();
 	}
-
-	// A layer can run on the caller if the runtime cannot start another thread.
-	std::vector<std::future<void>> background;
-	background.reserve(workers - 1);
-	for (sz worker = 1; worker < workers; ++worker)
-		background.push_back(std::async(std::launch::async | std::launch::deferred, fill_layers, worker, workers));
-	fill_layers(0, workers);
-	for (auto& worker : background)
-		worker.get();
+	for (sz type : needed)
+		m_grids[type].prepare_sample_lower_bound();
 }

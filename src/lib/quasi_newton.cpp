@@ -36,29 +36,41 @@ struct quasi_newton_aux {
     const vec v;
     const bool use_bounds;
     const fl pair_lower_bound;
+    const cache::trial_bounds grid_bounds;
 
     quasi_newton_aux(model* m_, const precalculate_byatom* p_, const igrid* ig_, const vec& v_)
         : m(m_), p(p_), ig(ig_), v(v_),
           use_bounds(DeferGradient && trial_bounds_supported()),
           pair_lower_bound(use_bounds && std::isfinite(v[0]) && v[0] >= 0
                                ? m->ligand_energy_lower_bound(*p)
-                               : -std::numeric_limits<fl>::infinity()) {}
+                               : -std::numeric_limits<fl>::infinity()),
+          grid_bounds(use_bounds && std::isfinite(pair_lower_bound) && std::isfinite(v[1]) && v[1] >= 0
+                          ? static_cast<const cache&>(*ig).prepare_trial_bounds(*m)
+                          : cache::trial_bounds{}) {}
     
     fl operator()(const conf& c, change& g) {
         m->set(c);
         return m->eval_deriv(*p, *ig, v, g);
     }
 
-    fl evaluate_trial(const conf& c, change& g, bool allow_energy_only, fl start, fl armijo_scale, fl pg) {
+    fl evaluate_trial(const conf& c, change& g, const trial_budget& budget) {
         m->set(c);
-        if (DeferGradient && allow_energy_only) {
-            const fl grid_energy = static_cast<const cache&>(*ig).eval(*m, v[1]);
-            if (use_bounds && std::isfinite(pair_lower_bound) && std::isfinite(grid_energy) && std::isfinite(start)) {
-                const fl armijo_rhs = armijo_scale * pg;
-                if (std::isfinite(armijo_rhs) && (grid_energy + pair_lower_bound) - start >= armijo_rhs)
+        if (DeferGradient) {
+            const auto& maps = static_cast<const cache&>(*ig);
+            const bool can_prune = use_bounds && budget.can_prune &&
+                                   std::isfinite(pair_lower_bound) && std::isfinite(budget.start);
+            const fl rhs = can_prune ? budget.armijo_scale * budget.direction_dot : 0;
+            const auto rejects = [&](fl grid_energy) {
+                return std::isfinite(grid_energy) && (grid_energy + pair_lower_bound) - budget.start >= rhs;
+            };
+            if (can_prune && std::isfinite(rhs) && rejects(maps.trial_energy_lower_bound(*m, grid_bounds)))
+                return std::numeric_limits<fl>::infinity();
+            if (budget.energy_only) {
+                const fl grid_energy = maps.eval(*m, v[1]);
+                if (can_prune && std::isfinite(rhs) && rejects(grid_energy))
                     return std::numeric_limits<fl>::infinity();
+                return m->eval_smooth_energy(*p, grid_energy, v);
             }
-            return m->eval_smooth_energy(*p, grid_energy, v);
         }
         return m->eval_deriv(*p, *ig, v, g);
     }

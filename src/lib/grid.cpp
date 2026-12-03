@@ -21,8 +21,10 @@
 */
 
 #include "grid.h"
+#include "trial_bounds.h"
 
 void grid::init(const grid_dims& gd) {
+	m_sample_lower_bound = -std::numeric_limits<fl>::infinity();
 	m_data.resize(gd[0].n_voxels + 1, gd[1].n_voxels + 1, gd[2].n_voxels + 1); // number of sample points == n_voxels + 1
 	m_init = vec(gd[0].begin, gd[1].begin, gd[2].begin);
 	m_range = vec(gd[0].span(), gd[1].span(), gd[2].span());
@@ -36,6 +38,33 @@ void grid::init(const grid_dims& gd) {
 		m_factor[i] = m_dim_fl_minus_1[i] / m_range[i];
 		m_factor_inv[i] = 1 / m_factor[i];
 	}
+}
+
+void grid::prepare_sample_lower_bound() {
+	if (!trial_bounds_supported()) return;
+	// Keep the bound arithmetic away from overflow and invalid grid geometry.
+	constexpr fl limit = 1e100;
+	VINA_FOR(i, 3) {
+		if (!std::isfinite(m_init[i]) || !(m_dim_fl_minus_1[i] > 0 && m_dim_fl_minus_1[i] <= 1e15) ||
+		    !(m_factor[i] > 0 && m_factor[i] <= limit) ||
+		    !(m_factor_inv[i] > 0 && m_factor_inv[i] <= limit))
+			return;
+	}
+	fl minimum = 0;
+	fl magnitude = 1;
+	VINA_FOR(z, m_data.dim2()) {
+		VINA_FOR(y, m_data.dim1()) {
+			VINA_FOR(x, m_data.dim0()) {
+				const fl sample = m_data(x, y, z);
+				if (!(std::abs(sample) <= limit)) return;
+				minimum = (std::min)(minimum, sample);
+				magnitude = (std::max)(magnitude, std::abs(sample));
+			}
+		}
+	}
+	// Nonnegative trilinear weights sum to one in exact arithmetic.
+	// Allow for complement rounding, 3 products per term and 7 additions.
+	m_sample_lower_bound = minimum - 64 * epsilon_fl * magnitude;
 }
 
 inline grid::interpolation_point grid::locate(const vec& location, fl slope) const {
