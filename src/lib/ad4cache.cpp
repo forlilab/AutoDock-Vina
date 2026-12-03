@@ -156,23 +156,26 @@ fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 				break;
 		}
 
-		// HB + vdW
-		vec deriv;
 		const grid& g = m_grids[t];
-		e += g.evaluate(m.coords[i], m_slope, v, deriv);
-		m.minus_forces[i] = deriv;
-
-		// elec
 		const grid& ge = m_grids[AD_TYPE_SIZE];
-		e += ge.evaluate(m.coords[i], m_slope, v, deriv) * a.charge;
-		deriv *= a.charge;
-		m.minus_forces[i] += deriv;
-
-		// desolv
 		const grid& gd = m_grids[AD_TYPE_SIZE + 1];
-		e += gd.evaluate(m.coords[i], m_slope, v, deriv) * std::abs(a.charge);
-		deriv *= std::abs(a.charge);
-		m.minus_forces[i] += deriv;
+		const vec& coords = m.coords[i];
+		vec derivatives[3];
+		const auto energies = m_shared_lattice[t]
+			? g.evaluate_channels(ge, gd, coords, m_slope, v, derivatives)
+			: std::array<fl, 3>{{g.evaluate(coords, m_slope, v, derivatives[0]),
+			                     ge.evaluate(coords, m_slope, v, derivatives[1]),
+			                     gd.evaluate(coords, m_slope, v, derivatives[2])}};
+
+		e += energies[0];
+		m.minus_forces[i] = derivatives[0];
+		e += energies[1] * a.charge;
+		derivatives[1] *= a.charge;
+		m.minus_forces[i] += derivatives[1];
+		const fl absolute_charge = std::abs(a.charge);
+		e += energies[2] * absolute_charge;
+		derivatives[2] *= absolute_charge;
+		m.minus_forces[i] += derivatives[2];
 	}
 	return e;
 }
@@ -297,6 +300,7 @@ void read_ad4_map(path& filename, std::vector<grid_dims>& gds, grid& g) {
 }
 
 void ad4cache::read(const std::string& map_prefix) {
+	m_shared_lattice.reset();
 
 	std::string type, filename;
 	std::vector<grid_dims> gds; // to check all maps have same dims (TODO)
@@ -341,6 +345,13 @@ void ad4cache::read(const std::string& map_prefix) {
 	filename = map_prefix + ".d.map";
 	path pd(filename);
 	read_ad4_map(pd, gds, m_grids[AD_TYPE_SIZE + 1]);
+
+	const grid& ge = m_grids[AD_TYPE_SIZE];
+	const grid& gd = m_grids[AD_TYPE_SIZE + 1];
+	if (ge.has_same_lattice(gd)) {
+		VINA_FOR(t, AD_TYPE_SIZE)
+			m_shared_lattice[t] = m_grids[t].initialized() && m_grids[t].has_same_lattice(ge);
+	}
 
 	// Store in Ad4cache object
 	m_gd = gds[0];

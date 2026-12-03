@@ -23,6 +23,7 @@
 #ifndef VINA_AD4CACHE_H
 #define VINA_AD4CACHE_H
 
+#include <bitset>
 #include <iostream>
 #include <string>
 #include <sstream>
@@ -56,6 +57,8 @@ public:
     void write(const std::string& out_prefix, const szv& atom_types, const std::string& gpf_filename="NULL",
                const std::string& fld_filename="NULL", const std::string& receptor_filename="NULL");
 private:
+	// Metals without an AD4 type use the final bit, which stays clear.
+	std::bitset<AD_TYPE_SIZE + 1> m_shared_lattice;
 	grid_dims m_gd;
 	fl m_slope; // does not get (de-)serialized
 	std::vector<grid> m_grids;

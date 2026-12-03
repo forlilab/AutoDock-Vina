@@ -23,6 +23,8 @@
 #ifndef VINA_GRID_H
 #define VINA_GRID_H
 
+#include <array>
+
 #include "array3d.h"
 #include "grid_dim.h"
 #include "curl.h"
@@ -52,7 +54,21 @@ private:
     vec m_factor;
     vec m_dim_fl_minus_1;
 
+	struct interpolation_point {
+		vec fraction;
+		boost::array<int, 3> region;
+		boost::array<sz, 3> corner;
+		fl penalty;
+	};
+
+	interpolation_point locate(const vec& location, fl slope) const;
+	fl interpolate(const interpolation_point& point, fl slope, fl v, vec* deriv) const;
 	fl evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const; // sets *deriv if not NULL
+	friend struct ad4cache;
+	bool has_same_lattice(const grid& other) const;
+	// All three grids must have identical lattice geometry.
+	std::array<fl, 3> evaluate_channels(const grid& electrostatic, const grid& desolvation,
+	                                   const vec& location, fl slope, fl v, vec (&derivatives)[3]) const;
 	friend class boost::serialization::access;
 	template<class Archive>
 	void serialize(Archive& ar, const unsigned version) {

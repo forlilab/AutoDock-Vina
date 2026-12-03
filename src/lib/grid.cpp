@@ -38,12 +38,14 @@ void grid::init(const grid_dims& gd) {
 	}
 }
 
-fl grid::evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const { // sets *deriv if not NULL
-	vec s  = elementwise_product(location - m_init, m_factor); 
+inline grid::interpolation_point grid::locate(const vec& location, fl slope) const {
+	interpolation_point point;
+	vec& s = point.fraction;
+	s = elementwise_product(location - m_init, m_factor);
 
 	vec miss(0, 0, 0);
-	boost::array<int, 3> region;
-	boost::array<sz, 3> a;
+	auto& region = point.region;
+	auto& a = point.corner;
 
 	VINA_FOR(i, 3) {
 		if(s[i] < 0) {
@@ -69,9 +71,13 @@ fl grid::evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const { /
 		assert(a[i] >= 0);
 		assert(a[i]+1 < m_data.dim(i));
 	}
-	const fl penalty = slope * (miss * m_factor_inv); // FIXME check that inv_factor is correctly initialized and serialized
-	assert(penalty > -epsilon_fl);
+	point.penalty = slope * (miss * m_factor_inv);
+	assert(point.penalty > -epsilon_fl);
+	return point;
+}
 
+inline fl grid::interpolate(const interpolation_point& point, fl slope, fl v, vec* deriv) const {
+	const auto& a = point.corner;
 	const sz x0 = a[0];
 	const sz y0 = a[1];
 	const sz z0 = a[2];
@@ -90,9 +96,9 @@ fl grid::evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const { /
 	const fl f011 = m_data(x0, y1, z1);
 	const fl f111 = m_data(x1, y1, z1);
 
-	const fl x = s[0];
-	const fl y = s[1];
-	const fl z = s[2];
+	const fl x = point.fraction[0];
+	const fl y = point.fraction[1];
+	const fl z = point.fraction[2];
 
 	const fl mx = 1-x;
 	const fl my = 1-y;
@@ -144,16 +150,41 @@ fl grid::evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const { /
 		vec gradient(x_g, y_g, z_g);
 		curl(f, gradient, v);
 		vec gradient_everywhere;
+		const auto& region = point.region;
 
 		VINA_FOR(i, 3) {
 			gradient_everywhere[i] = ((region[i] == 0) ? gradient[i] : 0);
 			(*deriv)[i] = m_factor[i] * gradient_everywhere[i] + slope * region[i];
 		}
 
-		return f + penalty;
+		return f + point.penalty;
 	}
 	else {
 		curl(f, v);
-		return f + penalty;
+		return f + point.penalty;
 	}
-} 
+}
+
+fl grid::evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const {
+	return interpolate(locate(location, slope), slope, v, deriv);
+}
+
+bool grid::has_same_lattice(const grid& other) const {
+	const auto same = [](fl a, fl b) { return a == b && std::signbit(a) == std::signbit(b); };
+	VINA_FOR(i, 3) {
+		if (m_data.dim(i) != other.m_data.dim(i) ||
+		    !same(m_init[i], other.m_init[i]) ||
+		    !same(m_factor[i], other.m_factor[i]) ||
+		    !same(m_factor_inv[i], other.m_factor_inv[i]))
+			return false;
+	}
+	return true;
+}
+
+std::array<fl, 3> grid::evaluate_channels(const grid& electrostatic, const grid& desolvation,
+                                         const vec& location, fl slope, fl v, vec (&derivatives)[3]) const {
+	const auto point = locate(location, slope);
+	return {{interpolate(point, slope, v, &derivatives[0]),
+	         electrostatic.interpolate(point, slope, v, &derivatives[1]),
+	         desolvation.interpolate(point, slope, v, &derivatives[2])}};
+}
