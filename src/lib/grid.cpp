@@ -67,6 +67,9 @@ void grid::prepare_sample_lower_bound() {
 	m_sample_lower_bound = minimum - 64 * epsilon_fl * magnitude;
 }
 
+// Strict builds can locate an AD4 cell once for all three maps. On other builds,
+// keep location and interpolation in one function to preserve gradient rounding.
+#if VINA_STRICT_X86_FP
 inline grid::interpolation_point grid::locate(const vec& location, fl slope) const {
 	interpolation_point point;
 	vec& s = point.fraction;
@@ -75,7 +78,14 @@ inline grid::interpolation_point grid::locate(const vec& location, fl slope) con
 	vec miss(0, 0, 0);
 	auto& region = point.region;
 	auto& a = point.corner;
+#else
+fl grid::evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const { // sets *deriv if not NULL
+	vec s = elementwise_product(location - m_init, m_factor);
 
+	vec miss(0, 0, 0);
+	boost::array<int, 3> region;
+	boost::array<sz, 3> a;
+#endif
 	VINA_FOR(i, 3) {
 		if(s[i] < 0) {
 			miss[i] = -s[i];
@@ -100,6 +110,7 @@ inline grid::interpolation_point grid::locate(const vec& location, fl slope) con
 		assert(a[i] >= 0);
 		assert(a[i]+1 < m_data.dim(i));
 	}
+#if VINA_STRICT_X86_FP
 	point.penalty = slope * (miss * m_factor_inv);
 	assert(point.penalty > -epsilon_fl);
 	return point;
@@ -107,6 +118,14 @@ inline grid::interpolation_point grid::locate(const vec& location, fl slope) con
 
 inline fl grid::interpolate(const interpolation_point& point, fl slope, fl v, vec* deriv) const {
 	const auto& a = point.corner;
+	const auto& s = point.fraction;
+	const auto& region = point.region;
+	const fl& penalty = point.penalty;
+#else
+	const fl penalty = slope * (miss * m_factor_inv);
+	assert(penalty > -epsilon_fl);
+#endif
+
 	const sz x0 = a[0];
 	const sz y0 = a[1];
 	const sz z0 = a[2];
@@ -125,9 +144,9 @@ inline fl grid::interpolate(const interpolation_point& point, fl slope, fl v, ve
 	const fl f011 = m_data(x0, y1, z1);
 	const fl f111 = m_data(x1, y1, z1);
 
-	const fl x = point.fraction[0];
-	const fl y = point.fraction[1];
-	const fl z = point.fraction[2];
+	const fl x = s[0];
+	const fl y = s[1];
+	const fl z = s[2];
 
 	const fl mx = 1-x;
 	const fl my = 1-y;
@@ -179,24 +198,25 @@ inline fl grid::interpolate(const interpolation_point& point, fl slope, fl v, ve
 		vec gradient(x_g, y_g, z_g);
 		curl(f, gradient, v);
 		vec gradient_everywhere;
-		const auto& region = point.region;
 
 		VINA_FOR(i, 3) {
 			gradient_everywhere[i] = ((region[i] == 0) ? gradient[i] : 0);
 			(*deriv)[i] = m_factor[i] * gradient_everywhere[i] + slope * region[i];
 		}
 
-		return f + point.penalty;
+		return f + penalty;
 	}
 	else {
 		curl(f, v);
-		return f + point.penalty;
+		return f + penalty;
 	}
 }
 
+#if VINA_STRICT_X86_FP
 fl grid::evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const {
 	return interpolate(locate(location, slope), slope, v, deriv);
 }
+#endif
 
 bool grid::has_same_lattice(const grid& other) const {
 	const auto same = [](fl a, fl b) { return a == b && std::signbit(a) == std::signbit(b); };
@@ -212,8 +232,14 @@ bool grid::has_same_lattice(const grid& other) const {
 
 std::array<fl, 3> grid::evaluate_channels(const grid& electrostatic, const grid& desolvation,
                                          const vec& location, fl slope, fl v, vec (&derivatives)[3]) const {
+#if VINA_STRICT_X86_FP
 	const auto point = locate(location, slope);
 	return {{interpolate(point, slope, v, &derivatives[0]),
 	         electrostatic.interpolate(point, slope, v, &derivatives[1]),
 	         desolvation.interpolate(point, slope, v, &derivatives[2])}};
+#else
+	return {{evaluate(location, slope, v, derivatives[0]),
+	         electrostatic.evaluate(location, slope, v, derivatives[1]),
+	         desolvation.evaluate(location, slope, v, derivatives[2])}};
+#endif
 }
