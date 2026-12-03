@@ -133,51 +133,6 @@ fl ad4cache::eval_intra(model& m, fl v) const {
 	return e;
 }
 
-fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
-	fl e = 0;
-	sz nat = num_atom_types(atom_type::AD);
-
-	VINA_FOR(i, m.num_movable_atoms()) {
-		const atom& a = m.atoms[i];
-		sz t = a.get(atom_type::AD);
-
-		switch (t)
-		{
-			case AD_TYPE_G0:
-			case AD_TYPE_G1:
-			case AD_TYPE_G2:
-			case AD_TYPE_G3:
-				m.minus_forces[i].assign(0);
-				continue;
-			case AD_TYPE_CG0:
-			case AD_TYPE_CG1:
-			case AD_TYPE_CG2:
-			case AD_TYPE_CG3:
-				t = AD_TYPE_C;
-				break;
-		}
-
-		// HB + vdW
-		vec deriv;
-		const grid& g = m_grids[t];
-		e += g.evaluate(m.coords[i], m_slope, v, deriv);
-		m.minus_forces[i] = deriv;
-
-		// elec
-		const grid& ge = m_grids[AD_TYPE_SIZE];
-		e += ge.evaluate(m.coords[i], m_slope, v, deriv) * a.charge;
-		deriv *= a.charge;
-		m.minus_forces[i] += deriv;
-
-		// desolv
-		const grid& gd = m_grids[AD_TYPE_SIZE + 1];
-		e += gd.evaluate(m.coords[i], m_slope, v, deriv) * std::abs(a.charge);
-		deriv *= std::abs(a.charge);
-		m.minus_forces[i] += deriv;
-	}
-	return e;
-}
-
 constexpr sz no_ad4_map = std::numeric_limits<sz>::max();
 
 static sz ad4_map_type(sz type) {
@@ -189,6 +144,58 @@ static sz ad4_map_type(sz type) {
 		default:
 			return type;
 	}
+}
+
+template<bool WithForces>
+fl ad4cache::eval_movable_maps(const model& m, fl v, vecv* forces) const {
+	fl e = 0;
+	VINA_FOR(i, m.num_movable_atoms()) {
+		const atom& a = m.atoms[i];
+		const sz t = ad4_map_type(a.get(atom_type::AD));
+		if (t == no_ad4_map) {
+			if (WithForces) (*forces)[i].assign(0);
+			continue;
+		}
+
+		// Hydrogen bonds and van der Waals.
+		vec deriv;
+		const grid& g = m_grids[t];
+		if (WithForces) {
+			e += g.evaluate(m.coords[i], m_slope, v, deriv);
+			(*forces)[i] = deriv;
+		} else {
+			e += g.evaluate(m.coords[i], m_slope, v);
+		}
+
+		// elec
+		const grid& ge = m_grids[AD_TYPE_SIZE];
+		if (WithForces) {
+			e += ge.evaluate(m.coords[i], m_slope, v, deriv) * a.charge;
+			deriv *= a.charge;
+			(*forces)[i] += deriv;
+		} else {
+			e += ge.evaluate(m.coords[i], m_slope, v) * a.charge;
+		}
+
+		// desolv
+		const grid& gd = m_grids[AD_TYPE_SIZE + 1];
+		if (WithForces) {
+			e += gd.evaluate(m.coords[i], m_slope, v, deriv) * std::abs(a.charge);
+			deriv *= std::abs(a.charge);
+			(*forces)[i] += deriv;
+		} else {
+			e += gd.evaluate(m.coords[i], m_slope, v) * std::abs(a.charge);
+		}
+	}
+	return e;
+}
+
+fl ad4cache::eval_deriv(model& m, fl v) const {
+	return eval_movable_maps<true>(m, v, &m.minus_forces);
+}
+
+fl ad4cache::eval_search_energy(const model& m, fl v) const {
+	return eval_movable_maps<false>(m, v, nullptr);
 }
 
 pr ad4cache::trial_sample_range(const grid& g) {
@@ -482,7 +489,7 @@ void ad4cache::write(const std::string& out_prefix, const szv& atom_types, const
 		if (m_grids[t].initialized()) {
 			if (t < AD_TYPE_SIZE)
 				atom_type = get_adtype_str(t);
-			else if (t == AD_TYPE_SIZE)
+			else if (t == no_ad4_map)
 				atom_type = "e";
 			else if (t == AD_TYPE_SIZE + 1)
 				atom_type = "d";

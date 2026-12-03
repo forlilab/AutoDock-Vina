@@ -92,6 +92,7 @@ public:
 	sz num_atoms() const { return atoms.size(); }
 	sz num_movable_atoms() const { return m_num_movable_atoms; }
 	bool pair_energy_lower_bounds(const precalculate_byatom& p, flv& bounds) const;
+	fl eval_smooth_energy(const precalculate_byatom& p, fl grid_energy, const vec& v);
 	sz num_internal_pairs() const;
 	sz num_other_pairs() const { return other_pairs.size(); }
 	sz num_ligands() const { return ligands.size(); }
@@ -170,6 +171,9 @@ public:
 	      atom& get_atom(const atom_index& i)       { return (i.in_grid ? grid_atoms[i.i] : atoms[i.i]); }
 
 private:
+	template<bool WithForces>
+	fl add_smooth_pair_energies(const precalculate_byatom& p, fl e, const vec& v);
+
 	friend struct cache;
 	friend struct non_cache;
 	friend struct ad4cache;

@@ -66,6 +66,7 @@ struct trial_budget {
 	fl start;
 	fl armijo_rhs;
 	bool can_reject;
+	bool energy_only;
 };
 
 struct evaluate_full_trial {
@@ -91,7 +92,7 @@ fl line_search_with_trials(F& f, sz n, const Conf& x, const Change& g, const fl 
 		const fl armijo_rhs = c0 * alpha * pg;
 		// BFGS uses the last trial's value and gradient even if every trial fails.
 		const bool can_reject = trial + 1 < max_trials;
-		const trial_budget budget{f0, armijo_rhs, can_reject};
+		const trial_budget budget{f0, armijo_rhs, can_reject, trial != 0 && can_reject};
 		f1 = evaluate_trial(f, x_new, g_new, budget);
 		evalcount++;
 		if(f1 - f0 < armijo_rhs) // FIXME check - div by norm(p) ? no?

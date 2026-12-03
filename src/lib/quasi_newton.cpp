@@ -53,15 +53,25 @@ struct evaluate_ad4_trial {
     const flv& pair_bounds;
 
     fl operator()(quasi_newton_aux& f, const conf& c, change& g, const trial_budget& budget) const {
-        if (!budget.can_reject || map_bounds.empty() ||
-            !std::isfinite(budget.start) || !std::isfinite(budget.armijo_rhs))
+        if (!budget.can_reject || !std::isfinite(budget.start) || !std::isfinite(budget.armijo_rhs))
             return f(c, g);
 
         f.m->set(c);
-        fl lower = maps.trial_energy_lower_bound(*f.m, map_bounds);
-        for (fl pair_lower : pair_bounds) lower += pair_lower;
-        if (std::isfinite(lower) && lower - budget.start >= budget.armijo_rhs)
+        const auto rejects = [&](fl energy) {
+            for (fl lower : pair_bounds) energy += lower;
+            return std::isfinite(energy) && energy - budget.start >= budget.armijo_rhs;
+        };
+        if (!map_bounds.empty() && rejects(maps.trial_energy_lower_bound(*f.m, map_bounds)))
             return std::numeric_limits<fl>::infinity();
+
+        // A failed retry needs only the score. An accepted trial still needs
+        // the original score and gradient to update BFGS.
+        if (budget.energy_only) {
+            const fl grid_energy = maps.eval_search_energy(*f.m, f.v[1]);
+            if (rejects(grid_energy)) return std::numeric_limits<fl>::infinity();
+            const fl energy = f.m->eval_smooth_energy(*f.p, grid_energy, f.v);
+            if (!(energy - budget.start < budget.armijo_rhs)) return energy;
+        }
         return f.m->eval_deriv(*f.p, maps, f.v, g);
     }
 };
