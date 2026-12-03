@@ -20,6 +20,8 @@
 
 */
 
+#include <utility>
+
 #include "vina.h"
 #include "scoring_function.h"
 #include "precalculate.h"
@@ -131,7 +133,7 @@ void Vina::set_ligand_from_string(const std::string& ligand_string) {
 	// Store in Vina object
 	output_container poses;
 	m_poses = poses;
-	m_precalculated_byatom = precalculated_byatom;
+	m_precalculated_byatom = std::move(precalculated_byatom);
 	m_ligand_initialized = true;
 }
 
@@ -176,7 +178,7 @@ void Vina::set_ligand_from_string(const std::vector<std::string>& ligand_string)
 	// Store in Vina object
 	output_container poses;
 	m_poses = poses;
-	m_precalculated_byatom = precalculated_byatom;
+	m_precalculated_byatom = std::move(precalculated_byatom);
 	m_ligand_initialized = true;
 }
 
@@ -362,7 +364,7 @@ void Vina::compute_vina_maps(double center_x, double center_y, double center_z, 
 	// Initialize the scoring function
 	precalculate precalculated_sf(*m_scoring_function);
 	// Store it now in Vina object because of non_cache
-	m_precalculated_sf = precalculated_sf;
+	m_precalculated_sf = std::move(precalculated_sf);
 
 	if (m_sf_choice == SF_VINA)
 		doing("Computing Vina grid", m_verbosity, 0);
@@ -371,7 +373,7 @@ void Vina::compute_vina_maps(double center_x, double center_y, double center_z, 
 
 	// Compute the Vina grids
 	cache grid(gd, slope);
-	grid.populate(m_model, precalculated_sf, atom_types);
+	grid.populate(m_model, m_precalculated_sf, atom_types);
 
 	done(m_verbosity, 0);
 
@@ -382,7 +384,7 @@ void Vina::compute_vina_maps(double center_x, double center_y, double center_z, 
 	}
 
 	// Store in Vina object
-	m_grid = grid;
+	m_grid = std::move(grid);
 	m_map_initialized = true;
 }
 
@@ -395,13 +397,13 @@ void Vina::load_maps(std::string maps) {
 		cache grid(slope);
 		grid.read(maps);
 		done(m_verbosity, 0);
-		m_grid = grid;
+		m_grid = std::move(grid);
 	} else {
 		doing("Reading AD4.2 maps", m_verbosity, 0);
 		ad4cache grid(slope);
 		grid.read(maps);
 		done(m_verbosity, 0);
-		m_ad4grid = grid;
+		m_ad4grid = std::move(grid);
 	}
 
 	// Check that all the affinity map are present for ligands/flex residues (if initialized already)
