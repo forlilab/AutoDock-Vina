@@ -20,10 +20,14 @@
 
 */
 
+#include <typeinfo>
+
 #include "quasi_newton.h"
+#include "cache.h"
 #include "bfgs.h"
 
 
+template<bool DeferGradient>
 struct quasi_newton_aux {
     model* m;
     const precalculate_byatom* p;
@@ -33,17 +37,32 @@ struct quasi_newton_aux {
     quasi_newton_aux(model* m_, const precalculate_byatom* p_, const igrid* ig_, const vec& v_) : m(m_), p(p_), ig(ig_), v(v_) {}
     
     fl operator()(const conf& c, change& g) {
-        // Before evaluating conf, we have to update model
+        return evaluate_trial(c, g, false);
+    }
+
+    fl evaluate_trial(const conf& c, change& g, bool allow_energy_only) {
         m->set(c);
-        const fl tmp = m->eval_deriv(*p, *ig, v, g);
-        return tmp;
+        if (DeferGradient && allow_energy_only)
+            return m->eval_grid_energy(*p, static_cast<const cache&>(*ig), v);
+        return m->eval_deriv(*p, *ig, v, g);
+    }
+
+    void complete_trial(change& g, bool allow_energy_only) {
+        if (DeferGradient && allow_energy_only)
+            m->eval_deriv(*p, *ig, v, g);
     }
 };
 
 void quasi_newton::operator()(model& m, const precalculate_byatom& p, const igrid& ig, output_type& out, change& g, const vec& v, int& evalcount) const { // g must have correct size
-    quasi_newton_aux aux(&m, &p, &ig, v);
-
-    fl res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
+    // Only the built-in map scorer guarantees matching energies and resets movable forces.
+    fl res;
+    if (m.num_ligands() == 1 && !m.has_inflexible_pair_forces() && typeid(ig) == typeid(cache)) {
+        quasi_newton_aux<true> aux(&m, &p, &ig, v);
+        res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
+    } else {
+        quasi_newton_aux<false> aux(&m, &p, &ig, v);
+        res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
+    }
 
     // Update model a last time after optimization
     m.set(out.c);

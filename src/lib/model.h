@@ -95,6 +95,7 @@ public:
 	sz num_other_pairs() const { return other_pairs.size(); }
 	sz num_ligands() const { return ligands.size(); }
 	sz num_flex() const { return flex.size(); }
+	bool has_inflexible_pair_forces() const { return m_has_inflexible_pair_forces; }
 	sz ligand_degrees_of_freedom(sz ligand_number) const { return ligands[ligand_number].degrees_of_freedom; }
 	sz ligand_longest_branch(sz ligand_number) const;
 	sz ligand_length(sz ligand_number) const;
@@ -149,6 +150,7 @@ public:
 	fl evali     (const precalculate_byatom& p,                  const vec& v           ) const;
 	fl eval_inter(const precalculate_byatom& p,                  const vec& v           ) const;
 	fl eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g);
+	fl eval_grid_energy(const precalculate_byatom& p, const cache& maps, const vec& v);
 	fl eval_intramolecular(const precalculate_byatom& p, const igrid& ig, const vec& v);
 
 	fl rmsd_lower_bound(const model& m) const; // uses coords
@@ -169,6 +171,9 @@ public:
 	      atom& get_atom(const atom_index& i)       { return (i.in_grid ? grid_atoms[i.i] : atoms[i.i]); }
 
 private:
+	template<bool WithForces>
+	fl eval_smooth(const precalculate_byatom& p, const igrid& ig, const vec& v);
+
 	friend struct cache;
 	friend struct non_cache;
 	friend struct ad4cache;
@@ -220,6 +225,7 @@ private:
 
 	sz m_num_movable_atoms;
 	atom_type::t m_atom_typing_used;
+	bool m_has_inflexible_pair_forces = false;
 };
 
 #endif
