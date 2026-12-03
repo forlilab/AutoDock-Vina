@@ -99,15 +99,25 @@ struct quasi_newton_ad4 {
 
     fl evaluate_trial(const conf& c, change& g, const trial_budget& budget) {
         const fl rhs = budget.armijo_scale * budget.direction_dot;
-        if (!budget.can_prune || map_bounds.empty() ||
-            !std::isfinite(budget.start) || !std::isfinite(rhs))
+        if (!budget.can_prune || !std::isfinite(budget.start) || !std::isfinite(rhs))
             return (*this)(c, g);
 
         m.set(c);
-        fl lower = maps.trial_energy_lower_bound(m, map_bounds);
-        for (fl pair_lower : pair_bounds) lower += pair_lower;
-        if (std::isfinite(lower) && lower - budget.start >= rhs)
+        const auto rejects = [&](fl lower) {
+            for (fl pair_lower : pair_bounds) lower += pair_lower;
+            return std::isfinite(lower) && lower - budget.start >= rhs;
+        };
+        if (!map_bounds.empty() && rejects(maps.trial_energy_lower_bound(m, map_bounds)))
             return std::numeric_limits<fl>::infinity();
+
+        if (budget.energy_only) {
+            const fl grid_energy = maps.eval_search_energy(m, v[1]);
+            if (rejects(grid_energy)) return std::numeric_limits<fl>::infinity();
+
+            // An accepted retry still produces the full score and gradient.
+            const fl energy = m.eval_smooth_energy(p, grid_energy, v);
+            if (!(energy - budget.start < rhs)) return energy;
+        }
         return m.eval_deriv(p, maps, v, g);
     }
 };

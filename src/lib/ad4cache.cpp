@@ -133,28 +133,27 @@ fl ad4cache::eval_intra(model& m, fl v) const {
 	return e;
 }
 
+constexpr sz no_ad4_map = std::numeric_limits<sz>::max();
+
+static sz ad4_map_type(sz type) {
+	switch (type) {
+		case AD_TYPE_G0: case AD_TYPE_G1: case AD_TYPE_G2: case AD_TYPE_G3:
+			return no_ad4_map;
+		case AD_TYPE_CG0: case AD_TYPE_CG1: case AD_TYPE_CG2: case AD_TYPE_CG3:
+			return AD_TYPE_C;
+		default:
+			return type;
+	}
+}
+
 fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 	fl e = 0;
-	sz nat = num_atom_types(atom_type::AD);
-
 	VINA_FOR(i, m.num_movable_atoms()) {
 		const atom& a = m.atoms[i];
-		sz t = a.get(atom_type::AD);
-
-		switch (t)
-		{
-			case AD_TYPE_G0:
-			case AD_TYPE_G1:
-			case AD_TYPE_G2:
-			case AD_TYPE_G3:
-				m.minus_forces[i].assign(0);
-				continue;
-			case AD_TYPE_CG0:
-			case AD_TYPE_CG1:
-			case AD_TYPE_CG2:
-			case AD_TYPE_CG3:
-				t = AD_TYPE_C;
-				break;
+		const sz t = ad4_map_type(a.get(atom_type::AD));
+		if (t == no_ad4_map) {
+			m.minus_forces[i].assign(0);
+			continue;
 		}
 
 		const grid& g = m_grids[t];
@@ -181,17 +180,27 @@ fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 	return e;
 }
 
-constexpr sz no_ad4_map = std::numeric_limits<sz>::max();
+fl ad4cache::eval_search_energy(const model& m, fl v) const {
+	const grid& ge = m_grids[AD_TYPE_SIZE];
+	const grid& gd = m_grids[AD_TYPE_SIZE + 1];
+	fl e = 0;
+	VINA_FOR(i, m.num_movable_atoms()) {
+		const atom& a = m.atoms[i];
+		const sz t = ad4_map_type(a.get(atom_type::AD));
+		if (t == no_ad4_map) continue;
 
-static sz ad4_map_type(sz type) {
-	switch (type) {
-		case AD_TYPE_G0: case AD_TYPE_G1: case AD_TYPE_G2: case AD_TYPE_G3:
-			return no_ad4_map;
-		case AD_TYPE_CG0: case AD_TYPE_CG1: case AD_TYPE_CG2: case AD_TYPE_CG3:
-			return AD_TYPE_C;
-		default:
-			return type;
+		const vec& coords = m.coords[i];
+		const grid& g = m_grids[t];
+		const auto energies = m_shared_lattice[t]
+			? g.evaluate_channel_energies(ge, gd, coords, m_slope, v)
+			: std::array<fl, 3>{{g.evaluate(coords, m_slope, v),
+			                     ge.evaluate(coords, m_slope, v),
+			                     gd.evaluate(coords, m_slope, v)}};
+		e += energies[0];
+		e += energies[1] * a.charge;
+		e += energies[2] * std::abs(a.charge);
 	}
+	return e;
 }
 
 pr ad4cache::trial_sample_range(const grid& g) {

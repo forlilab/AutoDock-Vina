@@ -79,6 +79,8 @@ private:
 	// All three grids must have identical lattice geometry.
 	std::array<fl, 3> evaluate_channels(const grid& electrostatic, const grid& desolvation,
 	                                   const vec& location, fl slope, fl v, vec (&derivatives)[3]) const;
+	std::array<fl, 3> evaluate_channel_energies(const grid& electrostatic, const grid& desolvation,
+	                                           const vec& location, fl slope, fl v) const;
 	friend class boost::serialization::access;
 	template<class Archive>
 	void serialize(Archive& ar, const unsigned version) {

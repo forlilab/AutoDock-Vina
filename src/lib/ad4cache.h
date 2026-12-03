@@ -47,6 +47,7 @@ public:
 	fl eval      (const model& m, fl v) const; // needs m.coords // clean up
 	fl eval_intra(      model& m, fl v) const; // needs m.coords, sets m.minus_forces // clean up
 	fl eval_deriv(      model& m, fl v) const; // needs m.coords, sets m.minus_forces // clean up
+	fl eval_search_energy(const model& m, fl v) const;
     struct trial_atom {
         sz index;
         fl charge, abs_charge;

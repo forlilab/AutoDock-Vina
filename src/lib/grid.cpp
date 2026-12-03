@@ -243,3 +243,17 @@ std::array<fl, 3> grid::evaluate_channels(const grid& electrostatic, const grid&
 	         desolvation.evaluate(location, slope, v, derivatives[2])}};
 #endif
 }
+
+std::array<fl, 3> grid::evaluate_channel_energies(const grid& electrostatic, const grid& desolvation,
+                                                const vec& location, fl slope, fl v) const {
+#if VINA_STRICT_X86_FP
+	const auto point = locate(location, slope);
+	return {{interpolate(point, slope, v, nullptr),
+	         electrostatic.interpolate(point, slope, v, nullptr),
+	         desolvation.interpolate(point, slope, v, nullptr)}};
+#else
+	return {{evaluate(location, slope, v),
+	         electrostatic.evaluate(location, slope, v),
+	         desolvation.evaluate(location, slope, v)}};
+#endif
+}
