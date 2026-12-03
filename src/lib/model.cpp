@@ -800,25 +800,35 @@ static fl eval_interacting_pairs_smooth(const precalculate_byatom& p, fl v, cons
 		cutoff_sqr = p.max_cutoff_sqr();
 	}
 
-	VINA_FOR_IN(i, pairs) {
-		const interacting_pair& ip = pairs[i];
-		vec r = coords[ip.b] - coords[ip.a]; // a -> b
-		fl r2 = sqr(r);
-		if(r2 < cutoff_sqr) {
-			pr tmp = p.eval_deriv(ip.a, ip.b, r2);
-			if (WithForces) {
-				vec force; force = tmp.second * r;
-				curl(tmp.first, force, v);
-				e += tmp.first;
-
-				// FIXME inefficient, if using hard curl
-				forces[ip.a] -= force; // we could omit forces on inflex here
-				forces[ip.b] += force;
-			} else {
-				curl(tmp.first, v);
-				e += tmp.first;
+	// Aliased coordinate and force buffers must see each pair's updates.
+	const bool can_reuse_first = !WithForces || &coords != &forces;
+	auto pair = pairs.begin();
+	while (pair != pairs.end()) {
+		const sz a = pair->a;
+		const vec first = coords[a];
+		vec first_force;
+		if (WithForces) first_force = forces[a];
+		do {
+			const sz b = pair->b;
+			const vec r = coords[b] - first;
+			const fl r2 = sqr(r);
+			if (r2 < cutoff_sqr) {
+				pr tmp = p.eval_deriv(a, b, r2);
+				if (WithForces) {
+					vec force = tmp.second * r;
+					curl(tmp.first, force, v);
+					e += tmp.first;
+					first_force -= force;
+					vec& second_force = (a == b) ? first_force : forces[b];
+					second_force += force;
+				} else {
+					curl(tmp.first, v);
+					e += tmp.first;
+				}
 			}
-		}
+			++pair;
+		} while (pair != pairs.end() && pair->a == a && can_reuse_first);
+		if (WithForces) forces[a] = first_force;
 	}
 	return e;
 }
