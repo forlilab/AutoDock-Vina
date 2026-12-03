@@ -156,6 +156,25 @@ fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 			continue;
 		}
 
+#if !VINA_STRICT_X86_FP
+		// Keep the original channel order when multiply-adds can contract.
+		vec deriv;
+		const grid& g = m_grids[t];
+		e += g.evaluate(m.coords[i], m_slope, v, deriv);
+		m.minus_forces[i] = deriv;
+
+		// elec
+		const grid& ge = m_grids[AD_TYPE_SIZE];
+		e += ge.evaluate(m.coords[i], m_slope, v, deriv) * a.charge;
+		deriv *= a.charge;
+		m.minus_forces[i] += deriv;
+
+		// desolv
+		const grid& gd = m_grids[AD_TYPE_SIZE + 1];
+		e += gd.evaluate(m.coords[i], m_slope, v, deriv) * std::abs(a.charge);
+		deriv *= std::abs(a.charge);
+		m.minus_forces[i] += deriv;
+#else
 		const grid& g = m_grids[t];
 		const grid& ge = m_grids[AD_TYPE_SIZE];
 		const grid& gd = m_grids[AD_TYPE_SIZE + 1];
@@ -176,6 +195,7 @@ fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 		e += energies[2] * absolute_charge;
 		derivatives[2] *= absolute_charge;
 		m.minus_forces[i] += derivatives[2];
+#endif
 	}
 	return e;
 }
