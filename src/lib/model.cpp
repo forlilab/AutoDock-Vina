@@ -794,20 +794,31 @@ fl eval_interacting_pairs_deriv(const precalculate_byatom& p, fl v, const intera
 		cutoff_sqr = p.max_cutoff_sqr();
 	}
 
-	VINA_FOR_IN(i, pairs) {
-		const interacting_pair& ip = pairs[i];
-		vec r = coords[ip.b] - coords[ip.a]; // a -> b
-		fl r2 = sqr(r);
-		if(r2 < cutoff_sqr) {
-			pr tmp = p.eval_deriv(ip.a, ip.b, r2);
-			vec force; force = tmp.second * r;
-			curl(tmp.first, force, v);
-			e += tmp.first;
+	// A run of pairs with the same first atom needs only one force writeback.
+	// With aliased buffers each update must be visible to the next coordinate read.
+	const bool separate_buffers = &coords != &forces;
+	auto pair = pairs.begin();
+	while (pair != pairs.end()) {
+		const sz a = pair->a;
+		const vec first_coords = coords[a];
+		vec first_force = forces[a];
+		do {
+			const sz b = pair->b;
+			const vec r = coords[b] - first_coords;
+			const fl r2 = sqr(r);
+			if (r2 < cutoff_sqr) {
+				pr tmp = p.eval_deriv(a, b, r2);
+				vec force = tmp.second * r;
+				curl(tmp.first, force, v);
+				e += tmp.first;
 
-			// FIXME inefficient, if using hard curl
-			forces[ip.a] -= force; // we could omit forces on inflex here
-			forces[ip.b] += force;
-		}
+				first_force -= force;
+				vec& second_force = (b == a) ? first_force : forces[b];
+				second_force += force;
+			}
+			++pair;
+		} while (pair != pairs.end() && pair->a == a && separate_buffers);
+		forces[a] = first_force;
 	}
 	return e;
 }
