@@ -23,6 +23,8 @@
 #include <typeinfo>
 
 #include "quasi_newton.h"
+#include "ad4cache.h"
+#include "precalculate.h"
 #include "cache.h"
 #include "bfgs.h"
 #include "trial_bounds.h"
@@ -81,13 +83,59 @@ struct quasi_newton_aux {
     }
 };
 
+#if VINA_STRICT_X86_FP
+struct quasi_newton_ad4 {
+    model& m;
+    const precalculate_byatom& p;
+    const ad4cache& maps;
+    const vec& v;
+    const std::vector<ad4cache::trial_atom> map_bounds;
+    const flv& pair_bounds;
+
+    fl operator()(const conf& c, change& g) {
+        m.set(c);
+        return m.eval_deriv(p, maps, v, g);
+    }
+
+    fl evaluate_trial(const conf& c, change& g, const trial_budget& budget) {
+        const fl rhs = budget.armijo_scale * budget.direction_dot;
+        if (!budget.can_prune || map_bounds.empty() ||
+            !std::isfinite(budget.start) || !std::isfinite(rhs))
+            return (*this)(c, g);
+
+        m.set(c);
+        fl lower = maps.trial_energy_lower_bound(m, map_bounds);
+        for (fl pair_lower : pair_bounds) lower += pair_lower;
+        if (std::isfinite(lower) && lower - budget.start >= rhs)
+            return std::numeric_limits<fl>::infinity();
+        return m.eval_deriv(p, maps, v, g);
+    }
+};
+#endif
+
 void quasi_newton::operator()(model& m, const precalculate_byatom& p, const igrid& ig, output_type& out, change& g, const vec& v, int& evalcount) const { // g must have correct size
     // Only the built-in map scorer guarantees matching energies and resets movable forces.
     fl res;
     if (m.num_ligands() == 1 && !m.has_inflexible_pair_forces() && typeid(ig) == typeid(cache)) {
         quasi_newton_aux<true> aux(&m, &p, &ig, v);
         res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
-    } else {
+    }
+#if VINA_STRICT_X86_FP
+    else if (typeid(ig) == typeid(ad4cache) && p.has_energy_lower_bounds() &&
+             v[0] >= 0 && v[0] <= max_fl && v[1] >= 0 && v[1] <= max_fl &&
+             v[2] >= 0 && v[2] <= max_fl && trial_bounds_supported()) {
+        const auto& maps = static_cast<const ad4cache&>(ig);
+        flv pair_bounds;
+        if (m.pair_energy_lower_bounds(p, pair_bounds)) {
+            quasi_newton_ad4 aux{m, p, maps, v, maps.prepare_trial_bounds(m), pair_bounds};
+            res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
+        } else {
+            quasi_newton_aux<false> aux(&m, &p, &ig, v);
+            res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
+        }
+    }
+#endif
+    else {
         quasi_newton_aux<false> aux(&m, &p, &ig, v);
         res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
     }

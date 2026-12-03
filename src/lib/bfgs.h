@@ -70,6 +70,27 @@ struct trial_budget {
 	bool energy_only;
 };
 
+// Use the optional trial hooks when the objective provides them.
+template<typename F, typename Conf, typename Change>
+auto evaluate_line_search_trial(F& f, const Conf& x, Change& g, const trial_budget& budget, int)
+    -> decltype(f.evaluate_trial(x, g, budget)) {
+	return f.evaluate_trial(x, g, budget);
+}
+
+template<typename F, typename Conf, typename Change>
+fl evaluate_line_search_trial(F& f, const Conf& x, Change& g, const trial_budget&, long) {
+	return f(x, g);
+}
+
+template<typename F, typename Change>
+auto complete_line_search_trial(F& f, Change& g, bool energy_only, int)
+    -> decltype(f.complete_trial(g, energy_only), void()) {
+	f.complete_trial(g, energy_only);
+}
+
+template<typename F, typename Change>
+void complete_line_search_trial(F&, Change&, bool, long) {}
+
 template<typename F, typename Conf, typename Change>
 fl line_search(F& f, sz n, const Conf& x, const Change& g, const fl f0, const Change& p, Conf& x_new, Change& g_new, fl& f1, int& evalcount) { // returns alpha
 	const fl c0 = 0.0001;
@@ -84,10 +105,10 @@ fl line_search(F& f, sz n, const Conf& x, const Change& g, const fl f0, const Ch
 		// The first trial is often accepted, and the last is retained even if it fails.
 		const bool last_trial = trial + 1 == max_trials;
 		const trial_budget budget{f0, c0 * alpha, pg, !last_trial, trial != 0 && !last_trial};
-		f1 = f.evaluate_trial(x_new, g_new, budget);
+		f1 = evaluate_line_search_trial(f, x_new, g_new, budget, 0);
 		evalcount++;
 		if(f1 - f0 < c0 * alpha * pg) { // FIXME check - div by norm(p) ? no?
-			f.complete_trial(g_new, budget.energy_only);
+			complete_line_search_trial(f, g_new, budget.energy_only, 0);
 			break;
 		}
 		alpha *= multiplier;

@@ -237,7 +237,7 @@ public:
             m_type[i] = t;
         }
         triangular_matrix<precalculate_element> data(types.size(), precalculate_element(m_n, m_factor));
-        if (sf.get_atom_typing() == atom_type::XS && trial_bounds_supported())
+        if (trial_bounds_supported())
             m_energy_lower_bounds.resize(types.size() * (types.size() + 1) / 2);
 
         VINA_CHECK(m_factor > epsilon_fl);

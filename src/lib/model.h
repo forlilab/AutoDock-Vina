@@ -151,6 +151,7 @@ public:
 	fl eval_inter(const precalculate_byatom& p,                  const vec& v           ) const;
 	fl eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g);
 	fl eval_smooth_energy(const precalculate_byatom& p, fl grid_energy, const vec& v);
+	bool pair_energy_lower_bounds(const precalculate_byatom& p, flv& bounds) const;
 	fl ligand_energy_lower_bound(const precalculate_byatom& p) const;
 	fl eval_intramolecular(const precalculate_byatom& p, const igrid& ig, const vec& v);
 
