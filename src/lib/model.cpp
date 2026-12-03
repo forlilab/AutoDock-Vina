@@ -829,6 +829,26 @@ fl model::evali(const precalculate_byatom& p, const vec& v) const { // clean up
 	return e;
 }
 
+bool model::pair_energy_lower_bounds(const precalculate_byatom& p, flv& bounds) const {
+	const auto append = [&](const interacting_pairs& pairs) {
+		if (pairs.empty()) return true;
+		fl lower = 0;
+		for (const auto& pair : pairs) {
+			// eval_deriv resets movable forces only. Retain the normal path if
+			// a pair would otherwise accumulate forces on a fixed atom.
+			if (pair.a >= num_movable_atoms() || pair.b >= num_movable_atoms()) return false;
+			lower += p.energy_lower_bound(pair.a, pair.b);
+		}
+		if (!std::isfinite(lower)) return false;
+		bounds.push_back(lower);
+		return true;
+	};
+	// Match the sums and order in eval_deriv.
+	for (const auto& lig : ligands)
+		if (!append(lig.pairs)) return false;
+	return append(inter_pairs) && append(other_pairs) && append(glue_pairs);
+}
+
 fl model::eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g) { // clean up
 	// INTER ligand - grid
 	fl e = ig.eval_deriv(*this, v[1]); // sets minus_forces, except inflex

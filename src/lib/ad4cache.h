@@ -46,6 +46,20 @@ public:
 	fl eval      (const model& m, fl v) const; // needs m.coords // clean up
 	fl eval_intra(      model& m, fl v) const; // needs m.coords, sets m.minus_forces // clean up
 	fl eval_deriv(      model& m, fl v) const; // needs m.coords, sets m.minus_forces // clean up
+    struct trial_atom {
+        sz index;
+        fl charge, abs_charge;
+        fl affinity, electrostatic, desolvation;
+
+        fl accumulate(fl lower, fl penalty) const {
+            lower += affinity + penalty;
+            lower += (electrostatic + penalty) * charge;
+            lower += (desolvation + penalty) * abs_charge;
+            return lower;
+        }
+    };
+    std::vector<trial_atom> prepare_trial_bounds(const model& m) const;
+    fl trial_energy_lower_bound(const model& m, const std::vector<trial_atom>& atoms) const;
     grid_dims gd() const { return m_gd; }
     vec corner1() const { vec corner(m_gd[0].begin, m_gd[1].begin, m_gd[2].begin); return corner; }
     vec corner2() const { vec corner(m_gd[0].end, m_gd[1].end, m_gd[2].end); return corner; }
@@ -59,6 +73,9 @@ private:
 	grid_dims m_gd;
 	fl m_slope; // does not get (de-)serialized
 	std::vector<grid> m_grids;
+	std::vector<pr> m_trial_ranges;
+	static pr trial_sample_range(const grid& g);
+	static bool same_trial_lattice(const grid& a, const grid& b);
 };
 
 #endif

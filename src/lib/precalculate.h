@@ -25,6 +25,7 @@
 
 #include "scoring_function.h"
 #include "matrix.h"
+#include "trial_bounds.h"
 
 
 //Forward declaration
@@ -56,6 +57,19 @@ public:
         fl dor = p1.second + rem * (p2.second - p1.second);
         return pr(e, dor);
     };
+    fl smooth_energy_lower_bound() const {
+        fl bound = 0; // A pair outside the cutoff contributes zero.
+        for (sz i = 1; i < smooth.size(); ++i) {
+            const fl first = smooth[i - 1].first;
+            const fl delta = smooth[i].first - first;
+            // The rounded interpolation is monotone in the fraction in [0, 1].
+            const fl last = first + delta;
+            if (!std::isfinite(first) || !std::isfinite(delta) || !std::isfinite(last))
+                return -std::numeric_limits<fl>::infinity();
+            bound = (std::min)(bound, (std::min)(first, last));
+        }
+        return bound;
+    }
     void init_from_smooth_fst(const flv &rs){
         sz n = smooth.size();
         VINA_CHECK(rs.size() == n);
@@ -220,6 +234,8 @@ public:
             m_type[i] = t;
         }
         triangular_matrix<precalculate_element> data(types.size(), precalculate_element(m_n, m_factor));
+        if (sf.get_atom_typing() == atom_type::AD && trial_bounds_supported())
+            m_energy_lower_bounds.resize(types.size() * (types.size() + 1) / 2);
 
         VINA_CHECK(m_factor > epsilon_fl);
         VINA_CHECK(sz(m_max_cutoff_sqr * m_factor) + 1 < m_n); // cutoff_sqr * factor is the largest float we may end up converting into sz, then 1 can be added to the result
@@ -240,6 +256,8 @@ public:
 
                 // init the rest
                 p.init_from_smooth_fst(rs);
+                if (!m_energy_lower_bounds.empty())
+                    m_energy_lower_bounds[data.index(i, j)] = p.smooth_energy_lower_bound();
             }
         }
         m_data = data;
@@ -252,11 +270,14 @@ public:
         assert(r2 <= m_max_cutoff_sqr);
         return m_data(index_permissive(i, j)).eval_deriv(r2);
     };
+    bool has_energy_lower_bounds() const { return !m_energy_lower_bounds.empty(); }
+    fl energy_lower_bound(sz i, sz j) const { return m_energy_lower_bounds[index_permissive(i, j)]; }
     sz index_permissive(sz i, sz j) const { return m_data.index_permissive(m_type[i], m_type[j]); }
     fl cutoff_sqr() const { return m_cutoff_sqr; }
     fl max_cutoff_sqr() const { return m_max_cutoff_sqr; }
     sz get_factor() const { return m_factor; }
     void widen(fl left, fl right){
+        m_energy_lower_bounds.clear();
         flv rs = calculate_rs();
         VINA_FOR(t1, m_data.dim())
         VINA_RANGE(t2, t1, m_data.dim())
@@ -277,6 +298,7 @@ private:
 
     szv m_type; // atom index -> index of its distinct type in m_data
     triangular_matrix<precalculate_element> m_data;
+    flv m_energy_lower_bounds;
 };
 
 #endif

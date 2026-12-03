@@ -62,8 +62,23 @@ inline bool bfgs_update(flmat& h, const Change& p, const Change& y, const fl alp
 	return true;
 }
 
-template<typename F, typename Conf, typename Change>
-fl line_search(F& f, sz n, const Conf& x, const Change& g, const fl f0, const Change& p, Conf& x_new, Change& g_new, fl& f1, int& evalcount) { // returns alpha
+struct trial_budget {
+	fl start;
+	fl armijo_rhs;
+	bool can_reject;
+};
+
+struct evaluate_full_trial {
+	template<typename F, typename Conf, typename Change>
+	fl operator()(F& f, const Conf& x, Change& g, const trial_budget&) const {
+		return f(x, g);
+	}
+};
+
+template<typename F, typename Conf, typename Change, typename EvaluateTrial>
+fl line_search_with_trials(F& f, sz n, const Conf& x, const Change& g, const fl f0, const Change& p,
+                           Conf& x_new, Change& g_new, fl& f1, int& evalcount,
+                           const EvaluateTrial& evaluate_trial) { // returns alpha
 	const fl c0 = 0.0001;
 	const unsigned max_trials = 10;
 	const fl multiplier = 0.5;
@@ -73,13 +88,23 @@ fl line_search(F& f, sz n, const Conf& x, const Change& g, const fl f0, const Ch
 
 	VINA_U_FOR(trial, max_trials) {
 		x_new = x; x_new.increment(p, alpha);
-		f1 = f(x_new, g_new);
+		const fl armijo_rhs = c0 * alpha * pg;
+		// BFGS uses the last trial's value and gradient even if every trial fails.
+		const bool can_reject = trial + 1 < max_trials;
+		const trial_budget budget{f0, armijo_rhs, can_reject};
+		f1 = evaluate_trial(f, x_new, g_new, budget);
 		evalcount++;
-		if(f1 - f0 < c0 * alpha * pg) // FIXME check - div by norm(p) ? no?
+		if(f1 - f0 < armijo_rhs) // FIXME check - div by norm(p) ? no?
 			break;
 		alpha *= multiplier;
 	}
 	return alpha;
+}
+
+template<typename F, typename Conf, typename Change>
+fl line_search(F& f, sz n, const Conf& x, const Change& g, const fl f0, const Change& p,
+               Conf& x_new, Change& g_new, fl& f1, int& evalcount) {
+	return line_search_with_trials(f, n, x, g, f0, p, x_new, g_new, f1, evalcount, evaluate_full_trial{});
 }
 
 inline void set_diagonal(flmat& m, fl x) {
@@ -93,9 +118,9 @@ void subtract_change(Change& b, const Change& a, sz n) { // b -= a
 		b(i) -= a(i);
 }
 
-template<typename F, typename Conf, typename Change>
-fl bfgs(F& f, Conf& x, Change& g, const unsigned max_steps, const fl average_required_improvement, const sz over,
-		int& evalcount) { // x is I/O, final value is returned
+template<typename F, typename Conf, typename Change, typename EvaluateTrial>
+fl bfgs_with_trials(F& f, Conf& x, Change& g, const unsigned max_steps, const fl average_required_improvement,
+                    const sz over, int& evalcount, const EvaluateTrial& evaluate_trial) { // x is I/O, final value is returned
 	sz n = g.num_floats();
 	flmat h(n, 0);
 	set_diagonal(h, 1);
@@ -117,7 +142,7 @@ fl bfgs(F& f, Conf& x, Change& g, const unsigned max_steps, const fl average_req
 	VINA_U_FOR(step, max_steps) {
 		minus_mat_vec_product(h, g, p);
 		fl f1 = 0;
-		const fl alpha = line_search(f, n, x, g, f0, p, x_new, g_new, f1, evalcount);
+		const fl alpha = line_search_with_trials(f, n, x, g, f0, p, x_new, g_new, f1, evalcount, evaluate_trial);
 		Change y(g_new); subtract_change(y, g, n);
 
 		f_values.push_back(f1);
@@ -140,6 +165,13 @@ fl bfgs(F& f, Conf& x, Change& g, const unsigned max_steps, const fl average_req
 		g = g_orig;
 	}
 	return f0;
+}
+
+template<typename F, typename Conf, typename Change>
+fl bfgs(F& f, Conf& x, Change& g, const unsigned max_steps, const fl average_required_improvement,
+        const sz over, int& evalcount) {
+	return bfgs_with_trials(f, x, g, max_steps, average_required_improvement, over, evalcount,
+	                        evaluate_full_trial{});
 }
 
 #endif

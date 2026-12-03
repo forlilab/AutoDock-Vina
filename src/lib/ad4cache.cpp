@@ -21,6 +21,7 @@
 */
 
 #include "ad4cache.h"
+#include "trial_bounds.h"
 
 
 namespace fs = boost::filesystem;
@@ -175,6 +176,105 @@ fl ad4cache::eval_deriv(model& m, fl v) const { // sets m.minus_forces
 		m.minus_forces[i] += deriv;
 	}
 	return e;
+}
+
+constexpr sz no_ad4_map = std::numeric_limits<sz>::max();
+
+static sz ad4_map_type(sz type) {
+	switch (type) {
+		case AD_TYPE_G0: case AD_TYPE_G1: case AD_TYPE_G2: case AD_TYPE_G3:
+			return no_ad4_map;
+		case AD_TYPE_CG0: case AD_TYPE_CG1: case AD_TYPE_CG2: case AD_TYPE_CG3:
+			return AD_TYPE_C;
+		default:
+			return type;
+	}
+}
+
+pr ad4cache::trial_sample_range(const grid& g) {
+	const fl inf = std::numeric_limits<fl>::infinity();
+	constexpr fl limit = 1e100;
+	VINA_FOR(i, 3) {
+		if (!std::isfinite(g.m_init[i]) || !(g.m_dim_fl_minus_1[i] > 0) ||
+		    !(g.m_factor[i] > 0 && g.m_factor[i] <= limit) ||
+		    !(g.m_factor_inv[i] > 0 && g.m_factor_inv[i] <= limit))
+			return pr(-inf, inf);
+	}
+	fl minimum = 0;
+	fl maximum = 0;
+	VINA_FOR(z, g.m_data.dim2()) {
+		VINA_FOR(y, g.m_data.dim1()) {
+			VINA_FOR(x, g.m_data.dim0()) {
+				const fl sample = g.m_data(x, y, z);
+				if (!(std::abs(sample) <= limit)) return pr(-inf, inf);
+				minimum = (std::min)(minimum, sample);
+				maximum = (std::max)(maximum, sample);
+			}
+		}
+	}
+	// The trilinear weights sum to one. Bound rounding in the complements,
+	// products and sums with slack for underflow. Curl moves positive values toward zero.
+	const fl margin = 64 * epsilon_fl * (std::max)({fl(1), -minimum, maximum});
+	return pr(minimum - margin, maximum + margin);
+}
+
+bool ad4cache::same_trial_lattice(const grid& a, const grid& b) {
+	VINA_FOR(i, 3) {
+		if (a.m_init[i] != b.m_init[i] || a.m_factor[i] != b.m_factor[i] ||
+		    a.m_factor_inv[i] != b.m_factor_inv[i] ||
+		    a.m_dim_fl_minus_1[i] != b.m_dim_fl_minus_1[i])
+			return false;
+	}
+	return true;
+}
+
+std::vector<ad4cache::trial_atom> ad4cache::prepare_trial_bounds(const model& m) const {
+	if (m_trial_ranges.empty() || !(m_slope >= 0 && m_slope <= 1e10)) return {};
+	const auto& electrostatic = m_grids[AD_TYPE_SIZE];
+	const auto& desolvation = m_grids[AD_TYPE_SIZE + 1];
+	const pr e = m_trial_ranges[AD_TYPE_SIZE];
+	const pr d = m_trial_ranges[AD_TYPE_SIZE + 1];
+	if (!std::isfinite(e.first) || !std::isfinite(d.first) ||
+	    !same_trial_lattice(electrostatic, desolvation))
+		return {};
+
+	std::vector<trial_atom> atoms;
+	atoms.reserve(m.num_movable_atoms());
+	VINA_FOR(i, m.num_movable_atoms()) {
+		const atom& a = m.atoms[i];
+		const sz t = ad4_map_type(a.get(atom_type::AD));
+		if (t == no_ad4_map) continue;
+
+		const fl abs_charge = std::abs(a.charge);
+		if (t >= AD_TYPE_SIZE || !(abs_charge <= 1e10) ||
+		    !std::isfinite(m_trial_ranges[t].first) ||
+		    !same_trial_lattice(electrostatic, m_grids[t]))
+			return {};
+		// A negative charge reverses the order of the electrostatic endpoints.
+		atoms.push_back({i, a.charge, abs_charge, m_trial_ranges[t].first,
+		                 a.charge < 0 ? e.second : e.first, d.first});
+	}
+	return atoms;
+}
+
+fl ad4cache::trial_energy_lower_bound(const model& m, const std::vector<trial_atom>& atoms) const {
+	const grid& lattice = m_grids[AD_TYPE_SIZE];
+	fl lower = 0;
+	for (const auto& a : atoms) {
+		const vec s = elementwise_product(m.coords[a.index] - lattice.m_init, lattice.m_factor);
+		vec miss(0, 0, 0);
+		VINA_FOR(i, 3) {
+			if (!std::isfinite(s[i])) return -std::numeric_limits<fl>::infinity();
+			if (s[i] < 0) miss[i] = -s[i];
+			else if (s[i] >= lattice.m_dim_fl_minus_1[i]) miss[i] = s[i] - lattice.m_dim_fl_minus_1[i];
+		}
+		// Match the penalty and the three additions in eval_deriv, using the
+		// same penalty in each channel before weighting by charge.
+		const fl penalty = m_slope * (miss * lattice.m_factor_inv);
+		if (!(penalty <= 1e100)) return -std::numeric_limits<fl>::infinity();
+		lower = a.accumulate(lower, penalty);
+	}
+	return lower;
 }
 
 bool ad4cache::is_in_grid(const model& m, fl margin) const {
@@ -344,6 +444,10 @@ void ad4cache::read(const std::string& map_prefix) {
 
 	// Store in Ad4cache object
 	m_gd = gds[0];
+	m_trial_ranges.clear();
+	if (trial_bounds_supported()) {
+		for (const grid& g : m_grids) m_trial_ranges.push_back(trial_sample_range(g));
+	}
 }
 
 void ad4cache::write(const std::string& out_prefix, const szv& atom_types, const std::string& gpf_filename,

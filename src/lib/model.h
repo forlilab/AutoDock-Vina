@@ -91,6 +91,7 @@ public:
 	sz find_ligand(sz a) const;
 	sz num_atoms() const { return atoms.size(); }
 	sz num_movable_atoms() const { return m_num_movable_atoms; }
+	bool pair_energy_lower_bounds(const precalculate_byatom& p, flv& bounds) const;
 	sz num_internal_pairs() const;
 	sz num_other_pairs() const { return other_pairs.size(); }
 	sz num_ligands() const { return ligands.size(); }

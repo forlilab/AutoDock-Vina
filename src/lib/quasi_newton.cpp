@@ -20,8 +20,13 @@
 
 */
 
+#include <typeinfo>
+
 #include "quasi_newton.h"
+#include "ad4cache.h"
 #include "bfgs.h"
+#include "precalculate.h"
+#include "trial_bounds.h"
 
 
 struct quasi_newton_aux {
@@ -38,12 +43,48 @@ struct quasi_newton_aux {
         const fl tmp = m->eval_deriv(*p, *ig, v, g);
         return tmp;
     }
+
 };
+
+#if VINA_STRICT_X86_FP
+struct evaluate_ad4_trial {
+    const ad4cache& maps;
+    const std::vector<ad4cache::trial_atom>& map_bounds;
+    const flv& pair_bounds;
+
+    fl operator()(quasi_newton_aux& f, const conf& c, change& g, const trial_budget& budget) const {
+        if (!budget.can_reject || map_bounds.empty() ||
+            !std::isfinite(budget.start) || !std::isfinite(budget.armijo_rhs))
+            return f(c, g);
+
+        f.m->set(c);
+        fl lower = maps.trial_energy_lower_bound(*f.m, map_bounds);
+        for (fl pair_lower : pair_bounds) lower += pair_lower;
+        if (std::isfinite(lower) && lower - budget.start >= budget.armijo_rhs)
+            return std::numeric_limits<fl>::infinity();
+        return f.m->eval_deriv(*f.p, maps, f.v, g);
+    }
+};
+#endif
 
 void quasi_newton::operator()(model& m, const precalculate_byatom& p, const igrid& ig, output_type& out, change& g, const vec& v, int& evalcount) const { // g must have correct size
     quasi_newton_aux aux(&m, &p, &ig, v);
-
-    fl res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
+    fl res;
+#if VINA_STRICT_X86_FP
+    flv pair_bounds;
+    if (typeid(ig) == typeid(ad4cache) && p.has_energy_lower_bounds() &&
+        v[0] >= 0 && v[0] <= max_fl && v[1] >= 0 && v[1] <= max_fl &&
+        v[2] >= 0 && v[2] <= max_fl && trial_bounds_supported() &&
+        m.pair_energy_lower_bounds(p, pair_bounds)) {
+        const auto& maps = static_cast<const ad4cache&>(ig);
+        const auto map_bounds = maps.prepare_trial_bounds(m);
+        const evaluate_ad4_trial evaluate_trial{maps, map_bounds, pair_bounds};
+        res = bfgs_with_trials(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount, evaluate_trial);
+    } else
+#endif
+    {
+        res = bfgs(aux, out.c, g, max_steps, average_required_improvement, 10, evalcount);
+    }
 
     // Update model a last time after optimization
     m.set(out.c);

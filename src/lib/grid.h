@@ -49,6 +49,7 @@ public:
 	fl evaluate(const vec& location, fl slope, fl c)             const { return evaluate_aux(location, slope, c, NULL);   }
 	fl evaluate(const vec& location, fl slope, fl c, vec& deriv) const { return evaluate_aux(location, slope, c, &deriv); } // sets deriv
 private:
+    friend struct ad4cache;
     vec m_factor;
     vec m_dim_fl_minus_1;
 
