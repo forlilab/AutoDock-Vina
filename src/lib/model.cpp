@@ -794,6 +794,16 @@ fl eval_interacting_pairs_deriv(const precalculate_byatom& p, fl v, const intera
 		cutoff_sqr = p.max_cutoff_sqr();
 	}
 
+	if (pairs.empty()) return e;
+
+	// Pairs are generated grouped by atom a, so forces[a] used to be read right
+	// after being written (a dependency through memory). Keep the force of the
+	// current atom a in a local variable and store it only when a changes.
+	// Same subtractions in the same order: results are bit-identical.
+	// Correct as long as ip.a != ip.b, so forces[ip.b] below never aliases it.
+	sz cur_a = pairs[0].a;
+	vec force_a = forces[cur_a];
+
 	VINA_FOR_IN(i, pairs) {
 		const interacting_pair& ip = pairs[i];
 		vec r = coords[ip.b] - coords[ip.a]; // a -> b
@@ -805,10 +815,16 @@ fl eval_interacting_pairs_deriv(const precalculate_byatom& p, fl v, const intera
 			e += tmp.first;
 
 			// FIXME inefficient, if using hard curl
-			forces[ip.a] -= force; // we could omit forces on inflex here
+			if (ip.a != cur_a) {
+				forces[cur_a] = force_a;
+				cur_a = ip.a;
+				force_a = forces[cur_a];
+			}
+			force_a -= force; // we could omit forces on inflex here
 			forces[ip.b] += force;
 		}
 	}
+	forces[cur_a] = force_a;
 	return e;
 }
 
