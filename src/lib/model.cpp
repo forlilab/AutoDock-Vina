@@ -200,6 +200,7 @@ void model::append(const model& m) {
 	t.append(other_pairs, m.other_pairs);
 	t.append(inter_pairs, m.inter_pairs);
 	t.append(glue_pairs, m.glue_pairs);
+	m_has_inflexible_pair_forces |= m.m_has_inflexible_pair_forces;
 
 	VINA_CHECK(minus_forces.size() == coords.size());
 	VINA_CHECK(m.minus_forces.size() == m.coords.size());
@@ -214,7 +215,7 @@ void model::append(const model& m) {
 	t.append(grid_atoms, m.grid_atoms);
 	t.coords_append(atoms, m.atoms);
 
-	// Add interaction pairs between previously added atoms and (very likely) ligand atoms
+	// Add interaction pairs between movable atoms of the two models.
 	/* Interactions:
 	- flex     - ligand   : YES (inter_pairs)
 	- flex_i   - flex_j   : YES (other_pairs) but append is used mostly for adding ligand
@@ -561,7 +562,10 @@ void model::initialize_pairs(const distance_type_matrix& mobility) {
 					} else if (!is_atom_in_ligand(i) && !is_atom_in_ligand(j)) {
 						// Add INTRAmolecular flex_i  - flex_i but also flex_i - flex_j
 						other_pairs.push_back(ip);
-					}
+					} else continue;
+
+					// j is the larger index. Grid scoring leaves fixed-atom forces intact.
+					m_has_inflexible_pair_forces |= j >= m_num_movable_atoms;
 				}
 			}
 		}
@@ -786,7 +790,9 @@ fl eval_interacting_pairs(const precalculate_byatom& p, fl v, const interacting_
 	return e;
 }
 
-fl eval_interacting_pairs_deriv(const precalculate_byatom& p, fl v, const interacting_pairs& pairs, const vecv& coords, vecv& forces, const bool with_max_cutoff) { // adds to forces  // clean up
+template<bool WithForces>
+static fl eval_interacting_pairs_smooth(const precalculate_byatom& p, fl v, const interacting_pairs& pairs,
+                                        const vecv& coords, vecv& forces, bool with_max_cutoff = false) {
 	fl e = 0;
 	fl cutoff_sqr = p.cutoff_sqr();
 
@@ -794,22 +800,42 @@ fl eval_interacting_pairs_deriv(const precalculate_byatom& p, fl v, const intera
 		cutoff_sqr = p.max_cutoff_sqr();
 	}
 
-	VINA_FOR_IN(i, pairs) {
-		const interacting_pair& ip = pairs[i];
-		vec r = coords[ip.b] - coords[ip.a]; // a -> b
-		fl r2 = sqr(r);
-		if(r2 < cutoff_sqr) {
-			pr tmp = p.eval_deriv(ip.a, ip.b, r2);
-			vec force; force = tmp.second * r;
-			curl(tmp.first, force, v);
-			e += tmp.first;
-
-			// FIXME inefficient, if using hard curl
-			forces[ip.a] -= force; // we could omit forces on inflex here
-			forces[ip.b] += force;
-		}
+	// Aliased coordinate and force buffers must see each pair's updates.
+	const bool can_reuse_first = !WithForces || &coords != &forces;
+	auto pair = pairs.begin();
+	while (pair != pairs.end()) {
+		const sz a = pair->a;
+		const vec first = coords[a];
+		vec first_force;
+		if (WithForces) first_force = forces[a];
+		do {
+			const sz b = pair->b;
+			const vec r = coords[b] - first;
+			const fl r2 = sqr(r);
+			if (r2 < cutoff_sqr) {
+				pr tmp = p.eval_deriv(a, b, r2);
+				if (WithForces) {
+					vec force = tmp.second * r;
+					curl(tmp.first, force, v);
+					e += tmp.first;
+					first_force -= force;
+					vec& second_force = (a == b) ? first_force : forces[b];
+					second_force += force;
+				} else {
+					curl(tmp.first, v);
+					e += tmp.first;
+				}
+			}
+			++pair;
+		} while (pair != pairs.end() && pair->a == a && can_reuse_first);
+		if (WithForces) forces[a] = first_force;
 	}
 	return e;
+}
+
+fl eval_interacting_pairs_deriv(const precalculate_byatom& p, fl v, const interacting_pairs& pairs,
+                               const vecv& coords, vecv& forces, bool with_max_cutoff) {
+	return eval_interacting_pairs_smooth<true>(p, v, pairs, coords, forces, with_max_cutoff);
 }
 
 fl model::evalo(const precalculate_byatom& p, const vec& v) const { // clean up
@@ -829,25 +855,61 @@ fl model::evali(const precalculate_byatom& p, const vec& v) const { // clean up
 	return e;
 }
 
-fl model::eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g) { // clean up
-	// INTER ligand - grid
-	fl e = ig.eval_deriv(*this, v[1]); // sets minus_forces, except inflex
-
+template<bool WithForces>
+fl model::add_smooth_pair_energies(const precalculate_byatom& p, fl e, const vec& v) {
 	// INTRA ligand_i - ligand_i
 	VINA_FOR_IN(i, ligands)
-		e += eval_interacting_pairs_deriv(p, v[0], ligands[i].pairs, coords, minus_forces); // adds to minus_forces
+		e += eval_interacting_pairs_smooth<WithForces>(p, v[0], ligands[i].pairs, coords, minus_forces);
 
 	// INTER ligand_i - ligand_j and ligand_i - flex_i
 	if (!inter_pairs.empty()) 
-		e += eval_interacting_pairs_deriv(p, v[2], inter_pairs, coords, minus_forces); // adds to minus_forces
+		e += eval_interacting_pairs_smooth<WithForces>(p, v[2], inter_pairs, coords, minus_forces);
 	// INTRA flex_i - flex_i and flex_i - flex_j
 	if (!other_pairs.empty())
-		e += eval_interacting_pairs_deriv(p, v[2], other_pairs, coords, minus_forces); // adds to minus_forces
+		e += eval_interacting_pairs_smooth<WithForces>(p, v[2], other_pairs, coords, minus_forces);
 	// glue_i - glue_i and glue_i - glue_j
 	if (!glue_pairs.empty())
-		e += eval_interacting_pairs_deriv(p, v[2], glue_pairs, coords, minus_forces, true); // adds to minus_forces
+		e += eval_interacting_pairs_smooth<WithForces>(p, v[2], glue_pairs, coords, minus_forces, true);
+	return e;
+}
 
-	// calculate derivatives
+fl model::eval_smooth_energy(const precalculate_byatom& p, fl grid_energy, const vec& v) {
+	return add_smooth_pair_energies<false>(p, grid_energy, v);
+}
+
+fl model::ligand_energy_lower_bound(const precalculate_byatom& p) const {
+	// The score adds just one pair sum on this path.
+	if (!p.has_energy_lower_bounds() || num_ligands() != 1 || num_flex() != 0 ||
+	    !inter_pairs.empty() || !other_pairs.empty() || !glue_pairs.empty())
+		return -std::numeric_limits<fl>::infinity();
+	fl bound = 0;
+	for (const auto& pair : ligands[0].pairs)
+		bound += p.energy_lower_bound(pair.a, pair.b);
+	return bound;
+}
+
+bool model::pair_energy_lower_bounds(const precalculate_byatom& p, flv& bounds) const {
+	const auto append = [&](const interacting_pairs& pairs) {
+		if (pairs.empty()) return true;
+		fl lower = 0;
+		for (const auto& pair : pairs) {
+			// eval_deriv resets movable forces only. Retain the normal path if
+			// a pair would otherwise accumulate forces on a fixed atom.
+			if (pair.a >= num_movable_atoms() || pair.b >= num_movable_atoms()) return false;
+			lower += p.energy_lower_bound(pair.a, pair.b);
+		}
+		if (!std::isfinite(lower)) return false;
+		bounds.push_back(lower);
+		return true;
+	};
+	// Match the sums and order in eval_deriv.
+	for (const auto& lig : ligands)
+		if (!append(lig.pairs)) return false;
+	return append(inter_pairs) && append(other_pairs) && append(glue_pairs);
+}
+
+fl model::eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g) {
+	const fl e = add_smooth_pair_energies<true>(p, ig.eval_deriv(*this, v[1]), v);
 	ligands.derivative(coords, minus_forces, g.ligands);
 	flex.derivative(coords, minus_forces, g.flex); // inflex forces are ignored
 	return e;

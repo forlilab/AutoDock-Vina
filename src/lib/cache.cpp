@@ -20,6 +20,8 @@
 
 */
 
+#include <future>
+
 #include "cache.h"
 #include "model.h"
 #include "precalculate.h"
@@ -53,40 +55,56 @@ std::string convert_XS_to_string(sz t) {
 	}
 }
 
+static sz affinity_map_type(sz type) {
+	switch (type) {
+		case XS_TYPE_G0:
+		case XS_TYPE_G1:
+		case XS_TYPE_G2:
+		case XS_TYPE_G3: return XS_TYPE_SIZE;
+		case XS_TYPE_C_H_CG0:
+		case XS_TYPE_C_H_CG1:
+		case XS_TYPE_C_H_CG2:
+		case XS_TYPE_C_H_CG3: return XS_TYPE_C_H;
+		case XS_TYPE_C_P_CG0:
+		case XS_TYPE_C_P_CG1:
+		case XS_TYPE_C_P_CG2:
+		case XS_TYPE_C_P_CG3: return XS_TYPE_C_P;
+		default: return type;
+	}
+}
+
 fl cache::eval(const model& m, fl v) const { // needs m.coords
 	fl e = 0;
-	sz nat = num_atom_types(atom_type::XS);
-
 	VINA_FOR(i, m.num_movable_atoms()) {
-		const atom& a = m.atoms[i];
-		sz t = a.get(atom_type::XS);
-
-		if (t >= nat) { continue; }
-		switch (t)
-		{
-			case XS_TYPE_G0:
-			case XS_TYPE_G1:
-			case XS_TYPE_G2:
-			case XS_TYPE_G3:
-				continue;
-			case XS_TYPE_C_H_CG0:
-			case XS_TYPE_C_H_CG1:
-			case XS_TYPE_C_H_CG2:
-			case XS_TYPE_C_H_CG3:
-				t = XS_TYPE_C_H;
-				break;
-			case XS_TYPE_C_P_CG0:
-			case XS_TYPE_C_P_CG1:
-			case XS_TYPE_C_P_CG2:
-			case XS_TYPE_C_P_CG3:
-				t = XS_TYPE_C_P;
-				break;
-		}
-
+		const sz t = affinity_map_type(m.atoms[i].get(atom_type::XS));
+		if (t >= XS_TYPE_SIZE) continue;
 		const grid& g = m_grids[t];
 		e += g.evaluate(m.coords[i], m_slope, v);
 	}
 	return e;
+}
+
+cache::trial_bounds cache::prepare_trial_bounds(const model& m) const {
+	trial_bounds result;
+	if (!(m_slope >= 0 && m_slope <= 1e100)) return result;
+	result.maps.reserve(m.num_movable_atoms());
+	VINA_FOR(i, m.num_movable_atoms()) {
+		const sz type = affinity_map_type(m.atoms[i].get(atom_type::XS));
+		if (type >= XS_TYPE_SIZE) continue;
+		const grid& map = m_grids[type];
+		if (!std::isfinite(map.m_sample_lower_bound)) return trial_bounds{};
+		result.maps.push_back({&map, i});
+	}
+	return result;
+}
+
+fl cache::trial_energy_lower_bound(const model& m, const trial_bounds& bounds) const {
+	if (bounds.maps.empty()) return -std::numeric_limits<fl>::infinity();
+	fl lower = 0;
+	// Match the score's addition order, including addition of each penalty.
+	for (const auto& entry : bounds.maps)
+		lower += entry.map->m_sample_lower_bound + entry.map->trial_penalty(m.coords[entry.atom], m_slope);
+	return std::abs(lower) <= 1e200 ? lower : -std::numeric_limits<fl>::infinity();
 }
 
 fl cache::eval_intra(model& m, fl v) const {
@@ -336,6 +354,7 @@ void cache::read(const std::string &map_prefix) {
 		path p(filename);
 		if (fs::exists(p)) {
 			read_vina_map(p, gds, m_grids[t]);
+			m_grids[t].prepare_sample_lower_bound();
 			found_at_least_1_map = true;
 		}
 	} // map loop
@@ -432,7 +451,7 @@ void cache::write(const std::string& out_prefix, const szv& atom_types, const st
 	} // map atom type
 } // cache::write
 
-void cache::populate(const model &m, const precalculate &p, const szv &atom_types_needed) {
+void cache::populate(const model &m, const precalculate &p, const szv &atom_types_needed, sz cpu) {
 	szv needed;
 	bool got_C_H_already = false;
 	bool got_C_P_already = false;
@@ -470,7 +489,6 @@ void cache::populate(const model &m, const precalculate &p, const szv &atom_type
 	}
 	if(needed.empty())
 		return;
-	flv affinities(needed.size());
 
 	sz nat = num_atom_types(atom_type::XS);
 
@@ -481,33 +499,59 @@ void cache::populate(const model &m, const precalculate &p, const szv &atom_type
 	grid_dims gd_reduced = szv_grid_dims(m_gd);
 	szv_grid ig(m, gd_reduced, cutoff_sqr);
 
-	VINA_FOR(x, g.m_data.dim0()) {
-		VINA_FOR(y, g.m_data.dim1()) {
-			VINA_FOR(z, g.m_data.dim2()) {
-				std::fill(affinities.begin(), affinities.end(), 0);
-				vec probe_coords; probe_coords = g.index_to_argument(x, y, z);
-				const szv& possibilities = ig.possibilities(probe_coords);
-				VINA_FOR_IN(possibilities_i, possibilities) {
-					const sz i = possibilities[possibilities_i];
-					const atom& a = m.grid_atoms[i];
-					const sz t1 = a.get(atom_type::XS);
-					if(t1 >= nat) continue;
-					const fl r2 = vec_distance_sqr(a.coords, probe_coords);
-					if(r2 <= cutoff_sqr) {
-						VINA_FOR_IN(j, needed) {
-							const sz t2 = needed[j];
-							assert(t2 < nat);
-							const sz type_pair_index = triangular_matrix_index_permissive(nat, t1, t2);
-							affinities[j] += p.eval_fast(type_pair_index, r2);
+	// Each receptor atom type has a row in requested map order.
+	std::vector<const precalculate_element*> tables(nat * needed.size());
+	VINA_FOR(t, nat)
+		VINA_FOR_IN(j, needed)
+			tables[t * needed.size() + j] = &p.element(p.index_permissive(t, needed[j]));
+
+	const sz layers = g.m_data.dim2();
+	const auto fill_layers = [&](sz first, sz stride) {
+		flv affinities(needed.size());
+		VINA_FOR(x, g.m_data.dim0()) {
+			VINA_FOR(y, g.m_data.dim1()) {
+				for (sz z = first; z < layers; z += stride) {
+					std::fill(affinities.begin(), affinities.end(), 0);
+					vec probe_coords = g.index_to_argument(x, y, z);
+					const szv& possibilities = ig.possibilities(probe_coords);
+					VINA_FOR_IN(possibilities_i, possibilities) {
+						const sz i = possibilities[possibilities_i];
+						const atom& a = m.grid_atoms[i];
+						const sz t1 = a.get(atom_type::XS);
+						if(t1 >= nat) continue;
+						const fl r2 = vec_distance_sqr(a.coords, probe_coords);
+						if(r2 <= cutoff_sqr) {
+							const precalculate_element* const* row = tables.data() + t1 * needed.size();
+							VINA_FOR_IN(j, needed)
+								affinities[j] += row[j]->eval_fast(r2);
 						}
 					}
-				}
-				VINA_FOR_IN(j, needed) {
-					sz t = needed[j];
-					assert(t < nat);
-					m_grids[t].m_data(x, y, z) = affinities[j];
+					VINA_FOR_IN(j, needed) {
+						sz t = needed[j];
+						assert(t < nat);
+						m_grids[t].m_data(x, y, z) = affinities[j];
+					}
 				}
 			}
 		}
+	};
+
+	// Keep small grids synchronous. Each worker owns distinct z layers and scratch space.
+	const sz points_per_worker = 16 * 1024;
+	const sz grid_points = g.m_data.dim0() * g.m_data.dim1() * layers;
+	const sz workers = (std::min)({cpu, layers, (std::max)(sz(1), grid_points / points_per_worker)});
+	if (workers <= 1) {
+		fill_layers(0, 1);
+	} else {
+		// A layer can run on the caller if the runtime cannot start another thread.
+		std::vector<std::future<void>> background;
+		background.reserve(workers - 1);
+		for (sz worker = 1; worker < workers; ++worker)
+			background.push_back(std::async(std::launch::async | std::launch::deferred, fill_layers, worker, workers));
+		fill_layers(0, workers);
+		for (auto& worker : background)
+			worker.get();
 	}
+	for (sz type : needed)
+		m_grids[type].prepare_sample_lower_bound();
 }

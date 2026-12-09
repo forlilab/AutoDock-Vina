@@ -23,6 +23,8 @@
 #ifndef VINA_GRID_H
 #define VINA_GRID_H
 
+#include <array>
+
 #include "array3d.h"
 #include "grid_dim.h"
 #include "curl.h"
@@ -52,7 +54,33 @@ private:
     vec m_factor;
     vec m_dim_fl_minus_1;
 
+	struct interpolation_point {
+		vec fraction;
+		boost::array<int, 3> region;
+		boost::array<sz, 3> corner;
+		fl penalty;
+	};
+
+	interpolation_point locate(const vec& location, fl slope) const;
+	fl interpolate(const interpolation_point& point, fl slope, fl v, vec* deriv) const;
 	fl evaluate_aux(const vec& location, fl slope, fl v, vec* deriv) const; // sets *deriv if not NULL
+	friend struct cache;
+	fl m_sample_lower_bound = -std::numeric_limits<fl>::infinity();
+	void prepare_sample_lower_bound();
+	fl trial_penalty(const vec& location, fl slope) const {
+		const vec scaled = elementwise_product(location - m_init, m_factor);
+		vec miss;
+		VINA_FOR(i, 3)
+			miss[i] = (std::max)((std::max)(-scaled[i], scaled[i] - m_dim_fl_minus_1[i]), fl(0));
+		return slope * (miss * m_factor_inv);
+	}
+	friend struct ad4cache;
+	bool has_same_lattice(const grid& other) const;
+	// All three grids must have identical lattice geometry.
+	std::array<fl, 3> evaluate_channels(const grid& electrostatic, const grid& desolvation,
+	                                   const vec& location, fl slope, fl v, vec (&derivatives)[3]) const;
+	std::array<fl, 3> evaluate_channel_energies(const grid& electrostatic, const grid& desolvation,
+	                                           const vec& location, fl slope, fl v) const;
 	friend class boost::serialization::access;
 	template<class Archive>
 	void serialize(Archive& ar, const unsigned version) {
