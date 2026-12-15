@@ -120,12 +120,12 @@ Thank you!\n";
 		std::vector<std::string> batch_ligand_names;
 		std::string maps;
 		std::string sf_name = "vina";
-		double center_x;
-		double center_y;
-		double center_z;
-		double size_x;
-		double size_y;
-		double size_z;
+		double center_x = 0;
+		double center_y = 0;
+		double center_z = 0;
+		double size_x = 0;
+		double size_y = 0;
+		double size_z = 0;
 		int cpu = 0;
 		int seed = 0;
 		int exhaustiveness = 8;
@@ -204,7 +204,7 @@ Thank you!\n";
 		;
 		options_description advanced("Advanced options (see the manual)");
 		advanced.add_options()
-			("score_only",     bool_switch(&score_only),     "score only - search space can be omitted")
+			("score_only",     bool_switch(&score_only),     "score only - search space can be omitted only with --maps or --autobox")
 			("local_only",     bool_switch(&local_only),     "do local search only")
 			("unbound_energy", value<double>(&unbound_energy)->default_value(unbound_energy), "Explicitly set the Unbound System's Energy for --score_only jobs")
 			("no_refine", bool_switch(&no_refine),  "when --receptor is provided, do not use explicit receptor atoms (instead of precalculated grids) for: (1) local optimization and scoring after docking, (2) --local_only jobs, and (3) --score_only jobs")
@@ -314,6 +314,17 @@ Thank you!\n";
 			if (!vm.count("receptor") && !vm.count("maps")) {
 				std::cerr << desc_simple << "ERROR: The receptor or affinity maps must be specified.\n";
 				exit(EXIT_FAILURE);
+			}
+			// Vina/Vinardo maps are computed from the box given on the command line, so without
+			// --maps the box must be complete. --autobox replaces it only for ligand-mode
+			// --score_only/--local_only (batch mode ignores --autobox, see the batch branch below).
+			bool autobox_replaces_box = (score_only || local_only) && autobox && !vm.count("batch");
+			if (!vm.count("maps") && !autobox_replaces_box) {
+				if (!(vm.count("center_x") && vm.count("center_y") && vm.count("center_z") &&
+				      vm.count("size_x") && vm.count("size_y") && vm.count("size_z"))) {
+					std::cerr << desc_simple << "\n\nERROR: The search space must be defined with --center_x/y/z and --size_x/y/z, or with --maps (or, for --score_only or --local_only with --ligand, with --autobox).\n";
+					exit(EXIT_FAILURE);
+				}
 			}
 		} else if (sf_name.compare("ad4") == 0) {
 			if (vm.count("receptor")) {
