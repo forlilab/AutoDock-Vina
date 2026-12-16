@@ -252,6 +252,10 @@ public:
         assert(r2 <= m_max_cutoff_sqr);
         return m_data(index_permissive(i, j)).eval_deriv(r2);
     };
+    pr eval_deriv(sz table_index, fl r2) const { // same as eval_deriv(i, j, r2), with table_index = index_permissive(i, j)
+        assert(r2 <= m_max_cutoff_sqr);
+        return m_data(table_index).eval_deriv(r2);
+    };
     sz index_permissive(sz i, sz j) const { return m_data.index_permissive(m_type[i], m_type[j]); }
     fl cutoff_sqr() const { return m_cutoff_sqr; }
     fl max_cutoff_sqr() const { return m_max_cutoff_sqr; }
