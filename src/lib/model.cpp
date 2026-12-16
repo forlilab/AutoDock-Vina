@@ -799,7 +799,8 @@ fl eval_interacting_pairs_deriv(const precalculate_byatom& p, fl v, const intera
 		vec r = coords[ip.b] - coords[ip.a]; // a -> b
 		fl r2 = sqr(r);
 		if(r2 < cutoff_sqr) {
-			pr tmp = p.eval_deriv(ip.a, ip.b, r2);
+			assert(ip.table_index == p.index_permissive(ip.a, ip.b)); // set by set_pair_table_indices
+			pr tmp = p.eval_deriv(ip.table_index, r2);
 			vec force; force = tmp.second * r;
 			curl(tmp.first, force, v);
 			e += tmp.first;
@@ -851,6 +852,21 @@ fl model::eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v
 	ligands.derivative(coords, minus_forces, g.ligands);
 	flex.derivative(coords, minus_forces, g.flex); // inflex forces are ignored
 	return e;
+}
+
+static void set_table_indices(interacting_pairs& pairs, const precalculate_byatom& p) {
+	VINA_FOR_IN(i, pairs)
+		pairs[i].table_index = p.index_permissive(pairs[i].a, pairs[i].b);
+}
+
+// Atom types do not change during a search, so the table index of each pair is computed here once
+// instead of at every evaluation in eval_interacting_pairs_deriv.
+void model::set_pair_table_indices(const precalculate_byatom& p) {
+	VINA_FOR_IN(i, ligands)
+		set_table_indices(ligands[i].pairs, p); // INTRA: ligand_i - ligand_i
+	set_table_indices(inter_pairs, p);          // INTER: ligand - flex, ligand_i - ligand_j
+	set_table_indices(other_pairs, p);          // INTRA: flex_i - flex_j
+	set_table_indices(glue_pairs, p);           // glue_i - glue_j
 }
 
 fl model::eval_intramolecular(const precalculate_byatom& p, const igrid& ig, const vec& v) {

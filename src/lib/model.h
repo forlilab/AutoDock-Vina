@@ -34,9 +34,10 @@
 
 struct interacting_pair {
 	sz type_pair_index;
+	sz table_index; // index of this pair's table in precalculate_byatom, set by model::set_pair_table_indices
 	sz a;
 	sz b;
-	interacting_pair(sz type_pair_index_, sz a_, sz b_) : type_pair_index(type_pair_index_), a(a_), b(b_) {}
+	interacting_pair(sz type_pair_index_, sz a_, sz b_) : type_pair_index(type_pair_index_), table_index(max_sz), a(a_), b(b_) {} // max_sz: not set yet
 };
 
 typedef std::vector<interacting_pair> interacting_pairs;
@@ -149,6 +150,10 @@ public:
 	fl evali     (const precalculate_byatom& p,                  const vec& v           ) const;
 	fl eval_inter(const precalculate_byatom& p,                  const vec& v           ) const;
 	fl eval_deriv(const precalculate_byatom& p, const igrid& ig, const vec& v, change& g);
+
+	// Stores in every interacting pair the index of its table in p. Call it after building p from this model.
+	void set_pair_table_indices(const precalculate_byatom& p);
+
 	fl eval_intramolecular(const precalculate_byatom& p, const igrid& ig, const vec& v);
 
 	fl rmsd_lower_bound(const model& m) const; // uses coords
