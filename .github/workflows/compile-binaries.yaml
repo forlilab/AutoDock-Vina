@@ -120,3 +120,32 @@ jobs:
           name: binaries-${{ matrix.os }}${{ matrix.arch }}
           path: |
             ./**/release/vina*
+
+  compile_linux_boost_1_90:
+    name: Compile binaries on ubuntu-latest x86_64 (Boost 1.90.0)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build Boost 1.90.0
+        run: |
+          wget -q https://github.com/boostorg/boost/releases/download/boost-1.90.0/boost-1.90.0-b2-nodocs.tar.xz -O /tmp/boost-1.90.0.tar.xz
+          mkdir -p /tmp/boost-src
+          tar -xJf /tmp/boost-1.90.0.tar.xz -C /tmp/boost-src --strip-components=1
+          cd /tmp/boost-src
+          ./bootstrap.sh --prefix=/opt/boost-1.90.0 --libdir=/opt/boost-1.90.0/lib --with-libraries=thread,serialization,filesystem,program_options
+          sudo ./b2 -j"$(nproc)" install link=static threading=multi variant=release
+          rm -rf /tmp/boost-src /tmp/boost-1.90.0.tar.xz
+      - name: Compile Vina for linux x86-64 with Boost 1.90.0
+        run: |
+          cd ./build/linux/release
+          make BASE=/opt/boost-1.90.0
+          ./vina --version
+          ./vina_split --version
+          ./vina --receptor ../../../example/basic_docking/solution/1iep_receptor.pdbqt \
+            --ligand ../../../example/basic_docking/solution/1iep_ligand.pdbqt \
+            --center_x 15.190 --center_y 53.903 --center_z 16.917 \
+            --size_x 20 --size_y 20 --size_z 20 --score_only
